@@ -32,7 +32,7 @@ export async function apiFetch<T = unknown>(url: string, init: RequestInit = {})
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  if (init.body && !headers.has("Content-Type")) {
+  if (init.body && !headers.has("Content-Type") && !(init.body instanceof Blob) && !(init.body instanceof ArrayBuffer)) {
     headers.set("Content-Type", "application/json");
   }
 

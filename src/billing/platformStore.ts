@@ -11,12 +11,20 @@ import type {
   CustomServerTransport,
   OAuthConnectionStatus,
   OpcDomain,
-  PublicCustomMcpServer
+  ProfileSettings,
+  PublicCustomMcpServer,
+  SubscriptionPlanId,
+  SubscriptionStatus,
+  UserSubscription
 } from "../types.js";
 import { logger } from "../utils/logger.js";
 import {
   calculateUsageCost,
+  computeSubscriptionCharge,
   DEFAULT_PRICING_SCHEDULE,
+  getPlanSpec,
+  isSubscriptionCurrentlyActive,
+  SUBSCRIPTION_PLANS,
   type CostCalculationInput,
   type GatewayPricingSchedule
 } from "./pricing.js";
@@ -44,6 +52,8 @@ export interface UserRecord {
   createdAt: string;
   lastLoginAt: string | null;
   lastActiveAt: string | null;
+  subscription: UserSubscription;
+  profileSettings: ProfileSettings;
 }
 
 export type PublicUser = Omit<UserRecord, "passwordHash">;
@@ -95,7 +105,13 @@ export interface UsageRecord {
 export interface BalanceTransaction {
   id: string;
   userId: string;
-  type: "signup_bonus" | "admin_topup" | "admin_deduct";
+  type:
+    | "signup_bonus"
+    | "admin_topup"
+    | "admin_deduct"
+    | "subscription_charge"
+    | "plan_upgrade"
+    | "admin_plan_grant";
   amountYuan: number;
   balanceAfterYuan: number;
   operator: string;
@@ -302,6 +318,26 @@ function decryptSecret(stored: string | undefined, key: Buffer): string | undefi
   }
 }
 
+function createSubscriptionRecord(
+  planId: SubscriptionPlanId,
+  days = 30,
+  status: SubscriptionStatus = "active"
+): UserSubscription {
+  const spec = getPlanSpec(planId);
+  const now = new Date();
+  const end = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+  return {
+    planId: spec.id,
+    status,
+    monthlyPriceYuan: spec.monthlyPriceYuan,
+    maxMountedTools: spec.maxMountedTools,
+    currentPeriodStart: now.toISOString(),
+    currentPeriodEnd: end.toISOString(),
+    autoRenew: true,
+    updatedAt: now.toISOString()
+  };
+}
+
 function stripPassword(user: UserRecord): PublicUser {
   const { passwordHash: _ignored, ...pub } = user;
   return pub;
@@ -330,8 +366,30 @@ export class PlatformStore {
       : path.join(root, "data", "platform-store.json");
     this.pricing = options?.pricing ?? DEFAULT_PRICING_SCHEDULE;
     this.db = this.loadOrInitDb();
+    this.migrateExistingUsers();
     this.rebuildIndexes();
     this.ensureSeedAdmin();
+  }
+
+  private migrateExistingUsers(): void {
+    let changed = false;
+    for (const u of this.db.users) {
+      if (!u.subscription) {
+        const mountedCount = this.db.customServers
+          .filter((s) => s.ownerUserId === u.id && s.enabled)
+          .reduce((acc, s) => acc + s.cachedTools.length, 0);
+        const planId: SubscriptionPlanId = u.role === "admin" || mountedCount > 50 ? "pro" : "starter";
+        u.subscription = createSubscriptionRecord(planId, u.role === "admin" ? 365 : 30, "active");
+        changed = true;
+      }
+      if (!u.profileSettings) {
+        u.profileSettings = { includeBuiltinTools: true };
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persistDb();
+    }
   }
 
   private loadOrInitDb(): PersistedDatabase {
@@ -433,7 +491,9 @@ export class PlatformStore {
       totalSavedYuan: 0,
       createdAt: now,
       lastLoginAt: null,
-      lastActiveAt: null
+      lastActiveAt: null,
+      subscription: createSubscriptionRecord("pro", 365, "active"),
+      profileSettings: { includeBuiltinTools: true }
     };
 
     this.db.users.push(adminUser);
@@ -516,7 +576,9 @@ export class PlatformStore {
       totalSavedYuan: 0,
       createdAt: now,
       lastLoginAt: now,
-      lastActiveAt: now
+      lastActiveAt: now,
+      subscription: createSubscriptionRecord("starter", 30, "active"),
+      profileSettings: { includeBuiltinTools: true }
     };
 
     this.db.users.push(user);
@@ -569,20 +631,218 @@ export class PlatformStore {
   }
 
   listAllUsers(): Array<
-    PublicUser & { activeKeyCount: number; totalKeyCount: number; customServerCount: number }
+    PublicUser & {
+      activeKeyCount: number;
+      totalKeyCount: number;
+      customServerCount: number;
+      mountedToolCount: number;
+    }
   > {
     return this.db.users
       .map((u) => {
         const userKeys = this.db.apiKeys.filter((k) => k.userId === u.id);
         const userServers = this.db.customServers.filter((s) => s.ownerUserId === u.id);
+        const mountedToolCount = userServers
+          .filter((s) => s.enabled)
+          .reduce((acc, s) => acc + s.cachedTools.length, 0);
         return {
           ...stripPassword(u),
           activeKeyCount: userKeys.filter((k) => k.status === "active").length,
           totalKeyCount: userKeys.length,
-          customServerCount: userServers.length
+          customServerCount: userServers.length,
+          mountedToolCount
         };
       })
       .sort((a, b) => b.totalRequests - a.totalRequests || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  getMountedToolCountForUser(userId: string, excludeServerId?: string): number {
+    return this.db.customServers
+      .filter((s) => s.ownerUserId === userId && s.enabled && s.id !== excludeServerId)
+      .reduce((acc, s) => acc + s.cachedTools.length, 0);
+  }
+
+  checkMountedToolQuota(
+    userId: string,
+    incomingToolCount: number,
+    excludeServerId?: string
+  ): {
+    allowed: boolean;
+    currentTools: number;
+    projectedTools: number;
+    maxMountedTools: number | null;
+    planId: SubscriptionPlanId;
+  } {
+    const user = this.usersById.get(userId);
+    const planId: SubscriptionPlanId = user?.subscription?.planId ?? "starter";
+    const maxMountedTools = getPlanSpec(planId).maxMountedTools;
+    const currentTools = this.getMountedToolCountForUser(userId, excludeServerId);
+    const projectedTools = currentTools + Math.max(0, incomingToolCount);
+    const allowed = maxMountedTools === null || projectedTools <= maxMountedTools;
+    return { allowed, currentTools, projectedTools, maxMountedTools, planId };
+  }
+
+  isUserSubscriptionActive(userId: string): boolean {
+    const user = this.usersById.get(userId);
+    if (!user) return false;
+    return isSubscriptionCurrentlyActive(user.subscription);
+  }
+
+  getUserStorageQuotaBytes(userId: string): number {
+    const user = this.usersById.get(userId);
+    const planId: SubscriptionPlanId = user?.subscription?.planId ?? "starter";
+    return getPlanSpec(planId).storageQuotaMb * 1024 * 1024;
+  }
+
+  getUserProfileSettings(userId: string): ProfileSettings {
+    const user = this.usersById.get(userId);
+    return user?.profileSettings ?? { includeBuiltinTools: true };
+  }
+
+  updateUserProfileSettings(userId: string, patch: Partial<ProfileSettings>): PublicUser {
+    const user = this.usersById.get(userId);
+    if (!user) throw new Error("用户不存在");
+    user.profileSettings = {
+      includeBuiltinTools:
+        typeof patch.includeBuiltinTools === "boolean"
+          ? patch.includeBuiltinTools
+          : (user.profileSettings?.includeBuiltinTools ?? true)
+    };
+    this.persistDb();
+    return stripPassword(user);
+  }
+
+  /**
+   * Subscribes, renews, or upgrades a user's monthly tool-tier plan:
+   * - Starter (≤ 50 mounted tools): ¥7.9 / month
+   * - Pro     (> 50 mounted tools): ¥16.6 / month
+   */
+  subscribeOrSwitchPlan(params: {
+    userId: string;
+    planId: SubscriptionPlanId;
+    months?: number;
+  }): { user: PublicUser; chargeYuan: number; transaction: BalanceTransaction } {
+    const user = this.usersById.get(params.userId);
+    if (!user) throw new Error("用户不存在");
+    if (params.planId !== "starter" && params.planId !== "pro") {
+      throw new Error("无效的订阅套餐（仅支持 starter 或 pro）");
+    }
+
+    const months = Math.max(1, Math.min(12, Math.floor(params.months ?? 1)));
+    const targetSpec = SUBSCRIPTION_PLANS[params.planId];
+
+    // Prevent downgrading to Starter while > 50 tools are enabled
+    if (params.planId === "starter") {
+      const mountedTools = this.getMountedToolCountForUser(user.id);
+      if (mountedTools > (targetSpec.maxMountedTools ?? 50)) {
+        throw new Error(
+          `当前已启用 ${mountedTools} 个挂载工具，超出基础版 50 工具上限。请先停用部分 MCP 服务，或继续保持专业版（¥16.6/月）。`
+        );
+      }
+    }
+
+    const quote = computeSubscriptionCharge(user.subscription, params.planId, months);
+    if (user.balanceYuan + 1e-6 < quote.chargeYuan) {
+      throw new Error(
+        `账户余额不足（需 ¥${quote.chargeYuan.toFixed(2)}，当前余额 ¥${user.balanceYuan.toFixed(
+          2
+        )}），请联系管理员充值后再订阅`
+      );
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const activeNow = isSubscriptionCurrentlyActive(user.subscription, now.getTime());
+
+    user.balanceYuan = round6(Math.max(0, user.balanceYuan - quote.chargeYuan));
+    user.totalSpentYuan = round6(user.totalSpentYuan + quote.chargeYuan);
+
+    let nextStart = nowIso;
+    let nextEndMs: number;
+    if (quote.isUpgradeDiff) {
+      // Preserve existing period start; extend current period end by (months - 1) * 30 days
+      nextStart = user.subscription.currentPeriodStart;
+      const baseEndMs = Math.max(now.getTime(), Date.parse(user.subscription.currentPeriodEnd));
+      nextEndMs = baseEndMs + (months - 1) * 30 * 24 * 60 * 60 * 1000;
+    } else if (activeNow && user.subscription.planId === params.planId) {
+      // Renewal extends from current period end
+      nextStart = user.subscription.currentPeriodStart;
+      nextEndMs = Date.parse(user.subscription.currentPeriodEnd) + months * 30 * 24 * 60 * 60 * 1000;
+    } else {
+      nextEndMs = now.getTime() + months * 30 * 24 * 60 * 60 * 1000;
+    }
+
+    user.subscription = {
+      planId: targetSpec.id,
+      status: "active",
+      monthlyPriceYuan: targetSpec.monthlyPriceYuan,
+      maxMountedTools: targetSpec.maxMountedTools,
+      currentPeriodStart: nextStart,
+      currentPeriodEnd: new Date(nextEndMs).toISOString(),
+      autoRenew: true,
+      updatedAt: nowIso
+    };
+
+    const tx: BalanceTransaction = {
+      id: `txn_${crypto.randomBytes(6).toString("hex")}`,
+      userId: user.id,
+      type: quote.isUpgradeDiff ? "plan_upgrade" : "subscription_charge",
+      amountYuan: -round4(quote.chargeYuan),
+      balanceAfterYuan: round4(user.balanceYuan),
+      operator: user.username,
+      memo: quote.description,
+      createdAt: nowIso
+    };
+    this.db.transactions.unshift(tx);
+    this.persistDb();
+    return { user: stripPassword(user), chargeYuan: quote.chargeYuan, transaction: tx };
+  }
+
+  adminSetUserSubscription(params: {
+    userId: string;
+    planId: SubscriptionPlanId;
+    status: SubscriptionStatus;
+    days?: number;
+    operator: string;
+    memo?: string;
+  }): PublicUser {
+    const user = this.usersById.get(params.userId);
+    if (!user) throw new Error("目标用户不存在");
+    const spec = getPlanSpec(params.planId);
+    const now = new Date();
+    const days = Math.max(1, Math.min(3650, Math.floor(params.days ?? 30)));
+    const endDate =
+      params.status === "expired"
+        ? new Date(now.getTime() - 60_000)
+        : new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+
+    user.subscription = {
+      planId: spec.id,
+      status: params.status,
+      monthlyPriceYuan: spec.monthlyPriceYuan,
+      maxMountedTools: spec.maxMountedTools,
+      currentPeriodStart: now.toISOString(),
+      currentPeriodEnd: endDate.toISOString(),
+      autoRenew: params.status === "active",
+      updatedAt: now.toISOString()
+    };
+
+    this.db.transactions.unshift({
+      id: `txn_${crypto.randomBytes(6).toString("hex")}`,
+      userId: user.id,
+      type: "admin_plan_grant",
+      amountYuan: 0,
+      balanceAfterYuan: round4(user.balanceYuan),
+      operator: params.operator,
+      memo:
+        params.memo?.trim() ||
+        (params.status === "expired"
+          ? `管理员将套餐设为已过期 (${spec.name})`
+          : `管理员配置 ${spec.name}（¥${spec.monthlyPriceYuan}/月，有效期 ${days} 天）`),
+      createdAt: now.toISOString()
+    });
+    this.persistDb();
+    return stripPassword(user);
   }
 
   adminAdjustBalance(params: {
@@ -722,11 +982,12 @@ export class PlatformStore {
     if (user.status !== "active") {
       return { ok: false, httpStatus: 403, reason: "Account is suspended by administrator" };
     }
-    if (user.balanceYuan <= 0) {
+    if (!isSubscriptionCurrentlyActive(user.subscription)) {
       return {
         ok: false,
         httpStatus: 402,
-        reason: "Insufficient account balance (¥0.00). Contact administrator to top up quota."
+        reason:
+          "Subscription expired. Please renew Starter (¥7.9/mo, ≤50 tools) or Pro (¥16.6/mo, >50 tools) in the console."
       };
     }
     return {
@@ -1164,6 +1425,8 @@ export class PlatformStore {
       cwd: dec.cwd,
       env: maskRecordValues(dec.env),
       idleTtlMs: dec.idleTtlMs,
+      packageId: dec.packageId,
+      profileRelativeCwd: dec.profileRelativeCwd,
       url: dec.url,
       httpProtocol: dec.httpProtocol,
       headers: maskRecordValues(dec.headers),
@@ -1322,6 +1585,8 @@ export class PlatformStore {
       cwd?: string;
       env?: Record<string, string>;
       idleTtlMs?: number;
+      packageId?: string;
+      profileRelativeCwd?: string;
       url?: string;
       httpProtocol?: "streamable-http" | "sse";
       headers?: Record<string, string>;
@@ -1412,6 +1677,8 @@ export class PlatformStore {
       cwd,
       env: this.encryptRecordMap(input.env),
       idleTtlMs,
+      packageId: input.packageId?.trim() || undefined,
+      profileRelativeCwd: input.profileRelativeCwd?.trim() || undefined,
       url,
       httpProtocol: transport === "http" ? (input.httpProtocol ?? "streamable-http") : undefined,
       headers: this.encryptRecordMap(input.headers),
@@ -1442,6 +1709,8 @@ export class PlatformStore {
       cwd?: string;
       env?: Record<string, string>;
       idleTtlMs?: number;
+      packageId?: string;
+      profileRelativeCwd?: string;
       url?: string;
       httpProtocol?: "streamable-http" | "sse";
       headers?: Record<string, string>;
@@ -1524,12 +1793,22 @@ export class PlatformStore {
       ? this.validateAndNormalizeAuth(patch.auth, current.auth)
       : current.auth;
 
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
+    if (nextEnabled && current.cachedTools.length > 0) {
+      const quota = this.checkMountedToolQuota(ownerUserId, current.cachedTools.length, serverId);
+      if (!quota.allowed) {
+        throw new Error(
+          `启用该服务后您的挂载工具总数将达 ${quota.projectedTools} 个，超出基础版（¥7.9/月）${quota.maxMountedTools} 个工具上限，请升级专业版（¥16.6/月）`
+        );
+      }
+    }
+
     const updatedRaw: CustomMcpServerRecord = {
       ...this.db.customServers[idx],
       name: nextName,
       description: patch.description !== undefined ? patch.description.trim() : current.description,
       domain: patch.domain ?? current.domain,
-      enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      enabled: nextEnabled,
       command: nextCommand,
       args: nextArgs,
       cwd: nextCwd,
@@ -1538,6 +1817,11 @@ export class PlatformStore {
         patch.idleTtlMs !== undefined
           ? Math.max(10_000, Math.min(30 * 60_000, Number(patch.idleTtlMs) || 300_000))
           : current.idleTtlMs,
+      packageId: patch.packageId !== undefined ? (patch.packageId.trim() || undefined) : current.packageId,
+      profileRelativeCwd:
+        patch.profileRelativeCwd !== undefined
+          ? (patch.profileRelativeCwd.trim() || undefined)
+          : current.profileRelativeCwd,
       url: nextUrl,
       httpProtocol: nextHttpProtocol,
       headers: this.encryptRecordMap(mergeMap(current.headers, patch.headers)),
@@ -1571,6 +1855,7 @@ export class PlatformStore {
       cachedTools?: ConfiguredCachedTool[];
       lastSyncAt?: string;
       lastError: string | null;
+      enabled?: boolean;
     }
   ): CustomMcpServerRecord | null {
     const target = this.db.customServers.find((s) => s.id === serverId && s.ownerUserId === ownerUserId);
@@ -1580,6 +1865,9 @@ export class PlatformStore {
     }
     if (result.lastSyncAt !== undefined) {
       target.lastSyncAt = result.lastSyncAt;
+    }
+    if (result.enabled !== undefined) {
+      target.enabled = result.enabled;
     }
     target.lastError = result.lastError;
     target.updatedAt = new Date().toISOString();

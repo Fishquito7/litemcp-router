@@ -21,7 +21,10 @@ import type {
   CustomServerTransport,
   GatewayMode,
   OpcDomain,
-  RouterConfig
+  RouteScope,
+  RouterConfig,
+  SubscriptionPlanId,
+  SubscriptionStatus
 } from "../types.js";
 import { logger } from "../utils/logger.js";
 import { GatewayRuntime } from "./mcpGateway.js";
@@ -52,9 +55,15 @@ export async function createHttpGatewayServer(options: {
   defaultMode?: GatewayMode;
   runtime?: GatewayRuntime;
   storePath?: string;
+  profilesRoot?: string;
 }): Promise<HttpServerHandle> {
   const { config } = options;
-  const runtime = options.runtime ?? new GatewayRuntime(config, { storePath: options.storePath });
+  const runtime =
+    options.runtime ??
+    new GatewayRuntime(config, {
+      storePath: options.storePath,
+      profilesRoot: options.profilesRoot
+    });
   await runtime.init();
 
   const auth = new AuthService(runtime.store);
@@ -66,7 +75,7 @@ export async function createHttpGatewayServer(options: {
     cors({
       origin: true,
       credentials: true,
-      allowedHeaders: ["Content-Type", "Authorization", "mcp-session-id", "Last-Event-ID"],
+      allowedHeaders: ["Content-Type", "Authorization", "mcp-session-id", "Last-Event-ID", "X-File-Name"],
       exposedHeaders: ["mcp-session-id"]
     })
   );
@@ -393,34 +402,63 @@ export async function createHttpGatewayServer(options: {
 
   app.get("/api/billing/transactions", auth.requireUser, (req, res) => {
     const authReq = req as AuthenticatedRequest;
-    const user = runtime.store.getUserById(authReq.authUser!.id);
-    const transactions = runtime.store.getTransactionsForUser(authReq.authUser!.id, 60);
+    const uid = authReq.authUser!.id;
+    const user = runtime.store.getUserById(uid);
+    const transactions = runtime.store.getTransactionsForUser(uid, 60);
+    const mountedToolCount = runtime.store.getMountedToolCountForUser(uid);
     res.json({
       ok: true,
       user,
+      mountedToolCount,
+      storageUsedBytes: runtime.profiles.getStorageUsageBytes(uid),
+      storageQuotaBytes: runtime.store.getUserStorageQuotaBytes(uid),
       pricing: runtime.store.getPricingSchedule(),
       transactions
     });
   });
 
+  app.post("/api/billing/subscribe", auth.requireUser, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const planId: SubscriptionPlanId = body.planId === "pro" ? "pro" : "starter";
+      const months = typeof body.months === "number" ? body.months : Number(body.months ?? 1);
+      const result = runtime.store.subscribeOrSwitchPlan({
+        userId: uid,
+        planId,
+        months: Number.isFinite(months) ? months : 1
+      });
+      res.json({
+        ok: true,
+        user: result.user,
+        chargeYuan: result.chargeYuan,
+        transaction: result.transaction
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // --- Gateway Overview & Technical Workbench APIs (Isolated per user) ---
-  app.get("/api/overview", auth.requireUser, (req, res) => {
+  app.get("/api/overview", auth.requireUser, async (req, res) => {
     const authReq = req as AuthenticatedRequest;
+    const uid = authReq.authUser!.id;
     const servers = runtime.pool.getAllServerStatuses();
     const summary = runtime.ledger.getSummary();
-    const user = runtime.store.getUserById(authReq.authUser!.id);
+    const user = runtime.store.getUserById(uid);
     const userEvents = runtime.ledger
       .getRecentEvents(100)
-      .filter((e) => !e.userId || e.userId === authReq.authUser!.id)
+      .filter((e) => !e.userId || e.userId === uid)
       .slice(0, 20);
-    const userSessions = Array.from(mcpSessions.values()).filter(
-      (s) => s.userId === authReq.authUser!.id
-    ).length;
+    const userSessions = Array.from(mcpSessions.values()).filter((s) => s.userId === uid).length;
 
-    const userCustomServers = runtime.store.listCustomServersForUser(authReq.authUser!.id);
+    const userCustomServers = runtime.store.listCustomServersForUser(uid);
     const userCustomToolsCount = userCustomServers
       .filter((s) => s.enabled)
       .reduce((acc, s) => acc + s.toolCount, 0);
+    const customSchemaTokens = await runtime.router.getUserCustomSchemaTokens(uid);
+    const includeBuiltin = runtime.store.getUserProfileSettings(uid).includeBuiltinTools;
 
     res.json({
       user,
@@ -438,7 +476,10 @@ export async function createHttpGatewayServer(options: {
       },
       tokens: {
         ...summary,
-        totalToolsRegistered: summary.totalToolsRegistered + userCustomToolsCount
+        totalToolsRegistered: (includeBuiltin ? summary.totalToolsRegistered : 0) + userCustomToolsCount,
+        fullCatalogTokens: (includeBuiltin ? summary.fullCatalogTokens : 0) + customSchemaTokens,
+        builtinCatalogTokens: summary.fullCatalogTokens,
+        customCatalogTokens: customSchemaTokens
       },
       servers: {
         total: servers.length + userCustomServers.length,
@@ -701,11 +742,21 @@ export async function createHttpGatewayServer(options: {
         res.status(400).json({ ok: false, error: "message is required" });
         return;
       }
+      const scope: RouteScope | undefined =
+        body.scope === "custom" || body.scope === "builtin" || body.scope === "all"
+          ? body.scope
+          : undefined;
+      const topK = typeof body.topK === "number" ? body.topK : undefined;
+      const executeTopTool = typeof body.executeTopTool === "boolean" ? body.executeTopTool : true;
+
       const response = await playground.runTurn({
         message,
         sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
         turn: typeof body.turn === "number" ? body.turn : 1,
         domain: typeof body.domain === "string" && body.domain ? (body.domain as OpcDomain) : undefined,
+        scope,
+        topK,
+        executeTopTool,
         lastToolId: typeof body.lastToolId === "string" ? body.lastToolId : undefined,
         selectExpr: typeof body.selectExpr === "string" ? body.selectExpr : undefined,
         authContext: {
@@ -780,6 +831,255 @@ export async function createHttpGatewayServer(options: {
   });
 
   // =========================================================================
+  // 3A. Isolated Per-User Profile & MCP Package Upload System (Linux-ready)
+  // =========================================================================
+
+  const buildProfileSummary = (userId: string) => {
+    const plat = runtime.profiles.getPlatformInfo();
+    const user = runtime.store.getUserById(userId);
+    const settings = runtime.store.getUserProfileSettings(userId);
+    const quotaBytes = runtime.store.getUserStorageQuotaBytes(userId);
+    const usedBytes = runtime.profiles.getStorageUsageBytes(userId);
+    const servers = runtime.store.listCustomServersForUser(userId);
+    const mountedToolsCount = runtime.store.getMountedToolCountForUser(userId);
+    const planId = user?.subscription?.planId ?? "starter";
+    const maxMountedTools = user?.subscription?.maxMountedTools ?? 50;
+
+    const packages = runtime.profiles.listPackages(userId).map((pkg) => ({
+      ...pkg,
+      mountedServerIds: servers.filter((s) => s.packageId === pkg.id).map((s) => s.id)
+    }));
+
+    return {
+      profileId: userId,
+      ...plat,
+      settings,
+      storage: {
+        usedBytes,
+        quotaBytes,
+        packageCount: packages.length
+      },
+      toolQuota: {
+        mountedToolsCount,
+        maxMountedTools,
+        planId,
+        overLimit: maxMountedTools !== null && mountedToolsCount > maxMountedTools
+      },
+      packages
+    };
+  };
+
+  app.get("/api/profile", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const uid = authReq.authUser!.id;
+    res.json({
+      ok: true,
+      profile: buildProfileSummary(uid),
+      user: runtime.store.getUserById(uid)
+    });
+  });
+
+  app.patch("/api/profile/settings", auth.requireUser, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const updatedUser = runtime.store.updateUserProfileSettings(uid, {
+        includeBuiltinTools:
+          typeof body.includeBuiltinTools === "boolean" ? body.includeBuiltinTools : undefined
+      });
+      runtime.router.invalidateUserOverlay(uid);
+      res.json({
+        ok: true,
+        user: updatedUser,
+        profile: buildProfileSummary(uid)
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  const rawPackageUploadParser = express.raw({
+    type: () => true,
+    limit: "52mb"
+  });
+
+  app.post(
+    "/api/profile/packages/upload",
+    auth.requireUser,
+    rawPackageUploadParser,
+    async (req, res) => {
+      try {
+        const authReq = req as AuthenticatedRequest;
+        const uid = authReq.authUser!.id;
+        const rawHeaderName = req.header("x-file-name") || String(req.query.filename || "mcp-package.zip");
+        let fileName = rawHeaderName;
+        try {
+          fileName = decodeURIComponent(rawHeaderName);
+        } catch {
+          // keep raw header if not URI-encoded
+        }
+        const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const quotaBytes = runtime.store.getUserStorageQuotaBytes(uid);
+
+        const pkg = await runtime.profiles.uploadAndExtractPackage({
+          userId: uid,
+          originalFileName: fileName,
+          buffer: buf,
+          quotaBytes
+        });
+        res.status(201).json({
+          ok: true,
+          package: { ...pkg, mountedServerIds: [] },
+          profile: buildProfileSummary(uid)
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  );
+
+  app.post("/api/profile/packages/:pkgId/install", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const pkgId = String(req.params.pkgId ?? "");
+      const updatedPkg = await runtime.profiles.installPackageDependencies(uid, pkgId);
+      res.json({
+        ok: true,
+        package: updatedPkg,
+        profile: buildProfileSummary(uid)
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/profile/packages/:pkgId/mount", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const pkgId = String(req.params.pkgId ?? "");
+      const pkg = runtime.profiles.getPackage(uid, pkgId);
+      if (!pkg) {
+        res.status(404).json({ ok: false, error: "未在当前 Profile 中找到该 MCP 包" });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const command =
+        typeof body.command === "string" && body.command.trim()
+          ? body.command.trim()
+          : pkg.suggestedCommand;
+      const args = Array.isArray(body.args)
+        ? body.args.map((a) => String(a))
+        : pkg.suggestedArgs;
+
+      if (!command) {
+        res.status(400).json({ ok: false, error: "未能识别启动命令，请手动填写 command 与入口参数" });
+        return;
+      }
+
+      const created = runtime.store.createCustomServer(uid, {
+        name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : pkg.suggestedName,
+        slug: typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : pkg.suggestedSlug,
+        description:
+          typeof body.description === "string" && body.description.trim()
+            ? body.description.trim()
+            : `托管于个人 Profile 沙箱的 MCP 包 (${pkg.originalFileName})`,
+        domain: typeof body.domain === "string" ? (body.domain as OpcDomain) : "dev",
+        transport: "stdio",
+        enabled: true,
+        command,
+        args,
+        packageId: pkg.id,
+        profileRelativeCwd:
+          typeof body.profileRelativeCwd === "string" && body.profileRelativeCwd.trim()
+            ? body.profileRelativeCwd.trim()
+            : ".",
+        env:
+          body.env && typeof body.env === "object" && !Array.isArray(body.env)
+            ? (body.env as Record<string, string>)
+            : undefined,
+        idleTtlMs: typeof body.idleTtlMs === "number" ? body.idleTtlMs : 300_000,
+        auth:
+          body.auth && typeof body.auth === "object"
+            ? (body.auth as CustomServerAuthConfig)
+            : { type: "none" }
+      });
+
+      let syncOk = false;
+      let syncError: string | null = null;
+      let requiresProUpgrade = false;
+      let quotaError: string | null = null;
+
+      if (body.autoSync !== false) {
+        try {
+          const synced = await runtime.pool.syncUserServer(uid, created.id);
+          syncOk = !synced.requiresProUpgrade;
+          requiresProUpgrade = Boolean(synced.requiresProUpgrade);
+          quotaError = synced.quotaError ?? null;
+        } catch (err) {
+          syncError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      runtime.router.invalidateUserOverlay(uid);
+      if (syncOk) {
+        void runtime.router.warmUserOverlay(uid);
+      }
+
+      const fresh = runtime.store.getInternalCustomServerById(created.id, uid) ?? created;
+      res.status(201).json({
+        ok: true,
+        server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(fresh)),
+        syncOk,
+        syncError,
+        requiresProUpgrade,
+        quotaError,
+        profile: buildProfileSummary(uid)
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete("/api/profile/packages/:pkgId", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const pkgId = String(req.params.pkgId ?? "");
+      const pkg = runtime.profiles.getPackage(uid, pkgId);
+      if (!pkg) {
+        res.status(404).json({ ok: false, error: "未在当前 Profile 中找到该 MCP 包" });
+        return;
+      }
+
+      // Cleanly unmount any custom servers bound to this package first
+      const linked = runtime.store
+        .listCustomServersForUser(uid)
+        .filter((s) => s.packageId === pkgId);
+      for (const srv of linked) {
+        await runtime.pool.reapUserServer(uid, srv.id);
+        runtime.store.deleteCustomServer(srv.id, uid, false);
+      }
+      if (linked.length > 0) {
+        runtime.router.invalidateUserOverlay(uid);
+      }
+
+      runtime.profiles.deletePackage(uid, pkgId);
+      res.json({
+        ok: true,
+        deletedId: pkgId,
+        unmountedServerCount: linked.length,
+        profile: buildProfileSummary(uid)
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // =========================================================================
   // 3B. User-Isolated Custom MCP Server Hosting (stdio & http, Bearer & OAuth)
   // =========================================================================
 
@@ -804,6 +1104,18 @@ export async function createHttpGatewayServer(options: {
 
   app.post("/api/servers/stdio/inspect-dir", auth.requireUser, (req, res) => {
     try {
+      const authReq = req as AuthenticatedRequest;
+      const allowHostPaths =
+        authReq.authUser?.role === "admin" ||
+        process.env.ALLOW_HOST_STDIO_PATHS === "true" ||
+        process.env.ALLOW_HOST_STDIO_PATHS === "1";
+      if (!allowHostPaths) {
+        res.status(403).json({
+          ok: false,
+          error: "普通用户禁止扫描宿主机本地目录，请使用「上传 MCP 包到个人 Profile」进行隔离托管"
+        });
+        return;
+      }
       const body = (req.body ?? {}) as Record<string, unknown>;
       const dirPath = typeof body.dirPath === "string" ? body.dirPath.trim() : "";
       if (!dirPath) {
@@ -853,6 +1165,9 @@ export async function createHttpGatewayServer(options: {
             ? (body.env as Record<string, string>)
             : undefined,
         idleTtlMs: typeof body.idleTtlMs === "number" ? body.idleTtlMs : undefined,
+        packageId: typeof body.packageId === "string" ? body.packageId : undefined,
+        profileRelativeCwd:
+          typeof body.profileRelativeCwd === "string" ? body.profileRelativeCwd : undefined,
         url: typeof body.url === "string" ? body.url : undefined,
         httpProtocol: body.httpProtocol === "sse" ? "sse" : "streamable-http",
         headers:
@@ -867,6 +1182,8 @@ export async function createHttpGatewayServer(options: {
 
       let syncOk = false;
       let syncError: string | null = null;
+      let requiresProUpgrade = false;
+      let quotaError: string | null = null;
       let oauthAuthorizeUrl: string | null = null;
       let oauthAutoRegistered = false;
       let oauthError: string | null = null;
@@ -897,8 +1214,10 @@ export async function createHttpGatewayServer(options: {
         }
       } else if (body.autoSync !== false) {
         try {
-          await runtime.pool.syncUserServer(uid, created.id);
-          syncOk = true;
+          const synced = await runtime.pool.syncUserServer(uid, created.id);
+          syncOk = !synced.requiresProUpgrade;
+          requiresProUpgrade = Boolean(synced.requiresProUpgrade);
+          quotaError = synced.quotaError ?? null;
         } catch (err) {
           syncError = err instanceof Error ? err.message : String(err);
           // If an unauthenticated HTTP server rejects with 401/Unauthorized, probe whether it supports OAuth 2.1!
@@ -923,6 +1242,8 @@ export async function createHttpGatewayServer(options: {
         server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(fresh)),
         syncOk,
         syncError,
+        requiresProUpgrade,
+        quotaError,
         oauthAuthorizeUrl,
         oauthAutoRegistered,
         oauthError,
@@ -954,6 +1275,9 @@ export async function createHttpGatewayServer(options: {
             ? (body.env as Record<string, string>)
             : undefined,
         idleTtlMs: typeof body.idleTtlMs === "number" ? body.idleTtlMs : undefined,
+        packageId: typeof body.packageId === "string" ? body.packageId : undefined,
+        profileRelativeCwd:
+          typeof body.profileRelativeCwd === "string" ? body.profileRelativeCwd : undefined,
         url: typeof body.url === "string" ? body.url : undefined,
         httpProtocol:
           body.httpProtocol === "sse"
@@ -1010,11 +1334,15 @@ export async function createHttpGatewayServer(options: {
       }
       const synced = await runtime.pool.syncUserServer(uid, serverId);
       runtime.router.invalidateUserOverlay(uid);
-      void runtime.router.warmUserOverlay(uid);
+      if (!synced.requiresProUpgrade) {
+        void runtime.router.warmUserOverlay(uid);
+      }
       res.json({
         ok: true,
         discoveredToolsCount: synced.discoveredTools.length,
         wakeLatencyMs: synced.wakeLatencyMs,
+        requiresProUpgrade: Boolean(synced.requiresProUpgrade),
+        quotaError: synced.quotaError ?? null,
         server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(synced.server))
       });
     } catch (err) {
@@ -1270,6 +1598,29 @@ ${ok ? "setTimeout(function(){ window.close(); }, 1200);" : ""}
       const body = (req.body ?? {}) as Record<string, unknown>;
       const status = body.status === "suspended" ? "suspended" : "active";
       const updated = runtime.store.adminSetUserStatus(userId, status, authReq.authUser!.id);
+      res.json({ ok: true, user: updated });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/admin/users/:userId/subscription", auth.requireUser, auth.requireAdmin, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = String(req.params.userId ?? "");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const planId: SubscriptionPlanId = body.planId === "pro" ? "pro" : "starter";
+      const status: SubscriptionStatus = body.status === "expired" ? "expired" : "active";
+      const days = typeof body.days === "number" ? body.days : Number(body.days ?? 30);
+      const memo = typeof body.memo === "string" ? body.memo : undefined;
+      const updated = runtime.store.adminSetUserSubscription({
+        userId,
+        planId,
+        status,
+        days: Number.isFinite(days) ? days : 30,
+        operator: authReq.authUser!.username,
+        memo
+      });
       res.json({ ok: true, user: updated });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });

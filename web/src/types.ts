@@ -1,5 +1,81 @@
 export type UserRole = "admin" | "user";
 export type UserStatus = "active" | "suspended";
+export type RouteScope = "all" | "custom" | "builtin";
+export type SubscriptionPlanId = "starter" | "pro";
+export type SubscriptionStatus = "active" | "expired";
+
+export interface SubscriptionPlanSpec {
+  id: SubscriptionPlanId;
+  name: string;
+  badge: string;
+  monthlyPriceYuan: number;
+  maxMountedTools: number | null;
+  storageQuotaMb: number;
+  description: string;
+  features: string[];
+}
+
+export interface UserSubscription {
+  planId: SubscriptionPlanId;
+  status: SubscriptionStatus;
+  monthlyPriceYuan: number;
+  maxMountedTools: number | null;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  autoRenew: boolean;
+  updatedAt: string;
+}
+
+export interface ProfileSettings {
+  includeBuiltinTools: boolean;
+}
+
+export interface PublicProfilePackage {
+  id: string;
+  ownerUserId: string;
+  originalFileName: string;
+  format: "zip" | "tar.gz" | "script";
+  sizeBytes: number;
+  fileCount: number;
+  runtime: "node" | "python" | "shell" | "unknown";
+  projectSubdir: string;
+  suggestedName: string;
+  suggestedSlug: string;
+  suggestedCommand: string;
+  suggestedArgs: string[];
+  entryRelativePath: string | null;
+  hasPackageJson: boolean;
+  hasNodeModules: boolean;
+  hasRequirementsTxt: boolean;
+  needsDependencyInstall: boolean;
+  installStatus: "not_needed" | "pending" | "installing" | "installed" | "failed";
+  installLog?: string;
+  detectedFrom: string;
+  createdAt: string;
+  updatedAt: string;
+  mountedServerIds: string[];
+}
+
+export interface UserProfileSummary {
+  profileId: string;
+  platform: string;
+  isolationLevel: "linux_bwrap_namespace" | "profile_workspace_sandbox";
+  linuxBwrapAvailable: boolean;
+  linuxBwrapEnabled: boolean;
+  settings: ProfileSettings;
+  storage: {
+    usedBytes: number;
+    quotaBytes: number;
+    packageCount: number;
+  };
+  toolQuota: {
+    mountedToolsCount: number;
+    maxMountedTools: number | null;
+    planId: SubscriptionPlanId;
+    overLimit: boolean;
+  };
+  packages: PublicProfilePackage[];
+}
 
 export interface PublicUser {
   id: string;
@@ -19,12 +95,15 @@ export interface PublicUser {
   createdAt: string;
   lastLoginAt: string | null;
   lastActiveAt: string | null;
+  subscription: UserSubscription;
+  profileSettings: ProfileSettings;
 }
 
 export interface AdminUserItem extends PublicUser {
   activeKeyCount: number;
   totalKeyCount: number;
   customServerCount: number;
+  mountedToolCount: number;
 }
 
 export interface PublicApiKey {
@@ -124,14 +203,11 @@ export interface UsageSummaryResponse {
 }
 
 export interface GatewayPricingSchedule {
+  billingModel: "subscription";
   currency: "CNY";
   symbol: "¥";
   signupTrialCreditYuan: number;
-  searchBaseFeeYuan: number;
-  callBaseFeeYuan: number;
-  inputCacheMissPer1MYuan: number;
-  inputCacheHitPer1MYuan: number;
-  outputPrunedPer1MYuan: number;
+  plans: SubscriptionPlanSpec[];
   baselineLlmInputPer1MYuan: number;
   baselineLlmOutputPer1MYuan: number;
 }
@@ -139,7 +215,13 @@ export interface GatewayPricingSchedule {
 export interface BalanceTransaction {
   id: string;
   userId: string;
-  type: "signup_bonus" | "admin_topup" | "admin_deduct";
+  type:
+    | "signup_bonus"
+    | "admin_topup"
+    | "admin_deduct"
+    | "subscription_charge"
+    | "plan_upgrade"
+    | "admin_plan_grant";
   amountYuan: number;
   balanceAfterYuan: number;
   operator: string;
@@ -150,6 +232,9 @@ export interface BalanceTransaction {
 export interface BillingTransactionsResponse {
   ok: boolean;
   user: PublicUser;
+  mountedToolCount: number;
+  storageUsedBytes: number;
+  storageQuotaBytes: number;
   pricing: GatewayPricingSchedule;
   transactions: BalanceTransaction[];
 }
@@ -200,6 +285,8 @@ export interface LedgerEvent {
 export interface TokenSummary {
   totalToolsRegistered: number;
   fullCatalogTokens: number;
+  builtinCatalogTokens?: number;
+  customCatalogTokens?: number;
   metaToolsTokens: number;
   avgRawToolTokens: number;
   avgDistilledToolTokens: number;
@@ -282,6 +369,7 @@ export interface RouteCandidate {
   domainZh: string;
   description: string;
   summaryZh: string;
+  isCustom?: boolean;
   bm25Score: number;
   bm25Rank: number | null;
   vectorScore: number;
@@ -298,6 +386,7 @@ export interface RouteCandidate {
 export interface RouteInspectResponse {
   queries: string[];
   domain?: string;
+  scope?: RouteScope;
   lastToolId?: string;
   embedBackend: string;
   embedModel?: string;
@@ -361,6 +450,8 @@ export interface PublicCustomMcpServer {
   cwd?: string;
   env?: Record<string, string>;
   idleTtlMs: number;
+  packageId?: string;
+  profileRelativeCwd?: string;
   url?: string;
   httpProtocol?: CustomHttpProtocol;
   headers?: Record<string, string>;
@@ -436,6 +527,8 @@ export interface PlaygroundChatResponse {
   executedTool: {
     toolId: string;
     serverId: string;
+    isCustom?: boolean;
+    isError?: boolean;
     args: Record<string, unknown>;
     rawOutputTokens: number;
     prunedOutputTokens: number;
@@ -451,5 +544,6 @@ export interface PlaygroundChatResponse {
     liteRouterTurnTokens: number;
     savingsVsFullPct: number;
     prefixCachePreserved: boolean;
+    scopeCatalogTokens?: number;
   };
 }

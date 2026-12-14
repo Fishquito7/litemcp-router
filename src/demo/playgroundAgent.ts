@@ -1,12 +1,15 @@
 import { countTokens } from "../optimizer/tokenLedger.js";
 import type { GatewayRuntime, RequestAuthContext } from "../server/mcpGateway.js";
-import type { OpcDomain, RouteTraceResult } from "../types.js";
+import type { OpcDomain, RouteScope, RouteTraceResult } from "../types.js";
 
 export interface PlaygroundChatRequest {
   message: string;
   sessionId?: string;
   turn?: number;
   domain?: OpcDomain;
+  scope?: RouteScope;
+  topK?: number;
+  executeTopTool?: boolean;
   lastToolId?: string;
   selectExpr?: string;
   authContext?: RequestAuthContext;
@@ -22,6 +25,8 @@ export interface PlaygroundChatResponse {
   executedTool: {
     toolId: string;
     serverId: string;
+    isCustom?: boolean;
+    isError?: boolean;
     args: Record<string, unknown>;
     rawOutputTokens: number;
     prunedOutputTokens: number;
@@ -37,6 +42,7 @@ export interface PlaygroundChatResponse {
     liteRouterTurnTokens: number;
     savingsVsFullPct: number;
     prefixCachePreserved: boolean;
+    scopeCatalogTokens: number;
   };
 }
 
@@ -209,15 +215,24 @@ export class PlaygroundAgent {
     const strategy = turn === 1 ? "turn1_zero_rtt_preroute" : "turn2_tail_soft_proxy";
     const queries = this.splitIntentQueries(req.message);
 
-    // 1. Real Hybrid Semantic Routing (strictly scoped to global + current user's custom tools)
+    // 1. Real Hybrid Semantic Routing (strictly scoped to current user's profile & selected scope)
     const routeTrace = await this.runtime.router.route({
       queries,
       domain: req.domain,
-      topK: 3,
+      scope: req.scope,
+      topK: Math.max(1, Math.min(8, req.topK ?? 5)),
       lastToolId: req.lastToolId,
-      enablePrewarm: true,
+      enablePrewarm: req.executeTopTool !== false,
       userId: req.authContext?.userId
     });
+
+    const effectiveScope = routeTrace.scope ?? req.scope ?? "all";
+    const builtinCatalogTok = effectiveScope === "custom" ? 0 : this.runtime.ledger.getFullCatalogTokens();
+    const customCatalogTok =
+      effectiveScope === "builtin"
+        ? 0
+        : await this.runtime.router.getUserCustomSchemaTokens(req.authContext?.userId);
+    const scopeCatalogTokens = builtinCatalogTok + customCatalogTok;
 
     // Record metered routing usage for the logged-in user
     if (req.authContext) {
@@ -234,17 +249,17 @@ export class PlaygroundAgent {
         inputTokens: metaTok + qTok,
         cacheHitTokens: turn > 1 ? metaTok : 0,
         outputTokens: routeTrace.renderedTokens,
-        rawBaselineInputTokens: this.runtime.ledger.getFullCatalogTokens() + qTok,
+        rawBaselineInputTokens: Math.max(scopeCatalogTokens, metaTok) + qTok,
         rawBaselineOutputTokens: 0,
         latencyMs: routeTrace.latencyMs,
         status: "ok",
-        note: `Playground Turn-${turn} route (${routeTrace.candidates.length} tools)`
+        note: `Playground Turn-${turn} route [${effectiveScope}] (${routeTrace.candidates.length} tools)`
       });
     }
 
-    // 2. Execute top-1 matched tool via real Gateway pipeline (Ajv + ProcessPool + PayloadPruner)
+    // 2. Optionally execute top-1 matched tool via real Gateway pipeline (safe try/catch for real external MCPs)
     let executedTool: PlaygroundChatResponse["executedTool"] = null;
-    if (routeTrace.candidates.length > 0) {
+    if (req.executeTopTool !== false && routeTrace.candidates.length > 0) {
       const top = routeTrace.candidates[0];
       const def = this.runtime.pool.getToolForUser(top.toolId, req.authContext?.userId);
       if (def) {
@@ -254,39 +269,67 @@ export class PlaygroundAgent {
           def.inputSchema.properties,
           req.message
         );
-        const exec = await this.runtime.invokeToolDirect({
-          sessionId,
-          mode: "proxy",
-          toolId: def.toolId,
-          args: sampleArgs,
-          select: req.selectExpr,
-          actionType: "playground",
-          authContext: req.authContext,
-          channel: "playground"
-        });
-        const outboundSavingsPct =
-          exec.rawTokens > 0
-            ? Number((((exec.rawTokens - exec.prunedTokens) / exec.rawTokens) * 100).toFixed(1))
-            : 0;
+        try {
+          const exec = await this.runtime.invokeToolDirect({
+            sessionId,
+            mode: "proxy",
+            toolId: def.toolId,
+            args: sampleArgs,
+            select: req.selectExpr,
+            actionType: "playground",
+            authContext: req.authContext,
+            channel: "playground"
+          });
+          const outboundSavingsPct =
+            exec.rawTokens > 0
+              ? Number((((exec.rawTokens - exec.prunedTokens) / exec.rawTokens) * 100).toFixed(1))
+              : 0;
 
-        executedTool = {
-          toolId: def.toolId,
-          serverId: def.serverId,
-          args: sampleArgs,
-          rawOutputTokens: exec.rawTokens,
-          prunedOutputTokens: exec.prunedTokens,
-          outboundSavingsPct,
-          truncated: Boolean(exec.truncated),
-          jmespathApplied: Boolean(exec.jmespathApplied),
-          cursor: exec.cursor,
-          previewText: exec.text
-        };
+          executedTool = {
+            toolId: def.toolId,
+            serverId: def.serverId,
+            isCustom: Boolean(def.isCustom),
+            isError: Boolean(exec.isError),
+            args: sampleArgs,
+            rawOutputTokens: exec.rawTokens,
+            prunedOutputTokens: exec.prunedTokens,
+            outboundSavingsPct,
+            truncated: Boolean(exec.truncated),
+            jmespathApplied: Boolean(exec.jmespathApplied),
+            cursor: exec.cursor,
+            previewText: exec.text
+          };
+        } catch (execErr) {
+          const errMsg = execErr instanceof Error ? execErr.message : String(execErr);
+          executedTool = {
+            toolId: def.toolId,
+            serverId: def.serverId,
+            isCustom: Boolean(def.isCustom),
+            isError: true,
+            args: sampleArgs,
+            rawOutputTokens: 0,
+            prunedOutputTokens: 0,
+            outboundSavingsPct: 0,
+            truncated: false,
+            jmespathApplied: false,
+            previewText: JSON.stringify(
+              {
+                ok: false,
+                note: "语义路由已精准命中您的个人挂载工具，但使用自动填充的示例参数直接调用外部 MCP 时返回了异常。您可在下方候选列表中填写真实 JSON 参数手动试调。",
+                error: errMsg,
+                attemptedArgs: sampleArgs
+              },
+              null,
+              2
+            )
+          };
+        }
       }
     }
 
-    // 3. Real js-tiktoken accounting for this turn
+    // 3. Real js-tiktoken accounting for this turn (reflecting user's actual visible scope!)
     const userTokens = countTokens(req.message);
-    const tAll = this.runtime.ledger.getFullCatalogTokens();
+    const tAll = Math.max(scopeCatalogTokens, this.runtime.ledger.getMetaToolsTokens());
     const tMeta = this.runtime.ledger.getMetaToolsTokens();
     const c = this.runtime.config.optimizer.cacheHitDiscount;
     const rawOut = executedTool?.rawOutputTokens ?? 180;
@@ -326,16 +369,25 @@ export class PlaygroundAgent {
     } else {
       llmMode = "deterministic_real_engine";
       const topList = routeTrace.candidates
-        .map((cItem, idx) => `${idx + 1}. \`${cItem.toolId}\`（${cItem.summaryZh}，蒸馏签名 ${cItem.distilledTokens} tok vs 原生 ${cItem.rawSchemaTokens} tok）`)
+        .map(
+          (cItem, idx) =>
+            `${idx + 1}. \`${cItem.toolId}\`${cItem.isCustom ? " [我的托管]" : " [内置]"}（置信度 **${(
+              cItem.confidence * 100
+            ).toFixed(1)}%**，${cItem.summaryZh.slice(0, 60)}，蒸馏签名 ${cItem.distilledTokens} tok vs 原生 ${cItem.rawSchemaTokens} tok）`
+        )
         .join("\n");
 
       const execNote = executedTool
-        ? executedTool.truncated
-          ? `已自动执行首选工具 \`${executedTool.toolId}\`（服务 \`${executedTool.serverId}\`），原始返回 **${executedTool.rawOutputTokens.toLocaleString()} Tokens** 触发智能出向分页裁剪至 **${executedTool.prunedOutputTokens.toLocaleString()} Tokens**（出向节省 **${executedTool.outboundSavingsPct}%**，已生成翻页游标 \`${executedTool.cursor}\`）。`
-          : executedTool.jmespathApplied
-            ? `已执行 \`${executedTool.toolId}\` 并应用 JMESPath 投影裁剪（${executedTool.rawOutputTokens} → ${executedTool.prunedOutputTokens} Tokens，节省 **${executedTool.outboundSavingsPct}%**）。`
-            : `已在 \`${executedTool.serverId}\` 完成 \`${executedTool.toolId}\` 执行（净返回 ${executedTool.prunedOutputTokens} Tokens）。`
-        : "未命中可执行工具。";
+        ? executedTool.isError
+          ? `已命中首选工具 \`${executedTool.toolId}\`（${executedTool.isCustom ? "个人挂载 MCP" : executedTool.serverId}），自动示例入参试调返回提示，您可在右侧填写真实参数手动调用。`
+          : executedTool.truncated
+            ? `已自动执行首选工具 \`${executedTool.toolId}\`（服务 \`${executedTool.serverId}\`），原始返回 **${executedTool.rawOutputTokens.toLocaleString()} Tokens** 触发智能出向分页裁剪至 **${executedTool.prunedOutputTokens.toLocaleString()} Tokens**（出向节省 **${executedTool.outboundSavingsPct}%**，已生成翻页游标 \`${executedTool.cursor}\`）。`
+            : executedTool.jmespathApplied
+              ? `已执行 \`${executedTool.toolId}\` 并应用 JMESPath 投影裁剪（${executedTool.rawOutputTokens} → ${executedTool.prunedOutputTokens} Tokens，节省 **${executedTool.outboundSavingsPct}%**）。`
+              : `已在 \`${executedTool.serverId}\` 完成 \`${executedTool.toolId}\` 执行（净返回 ${executedTool.prunedOutputTokens} Tokens）。`
+        : req.executeTopTool === false
+          ? "当前为「仅语义匹配模式」，未自动触发下游工具执行；可点击任意命中工具右侧的「手动试调」按钮传入真实参数调用。"
+          : "未命中可执行工具。";
 
       const modeTag =
         strategy === "turn1_zero_rtt_preroute"
@@ -372,7 +424,8 @@ export class PlaygroundAgent {
         naiveDynamicTurnTokens,
         liteRouterTurnTokens,
         savingsVsFullPct,
-        prefixCachePreserved: true
+        prefixCachePreserved: true,
+        scopeCatalogTokens
       }
     };
   }

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   BarChart3,
   Boxes,
-  Cpu,
   KeyRound,
   LogOut,
   Menu,
@@ -20,7 +19,6 @@ import { ArenaCompare } from "./components/ArenaCompare";
 import { AuthPage } from "./components/AuthPage";
 import { BillingPanel } from "./components/BillingPanel";
 import { JudgeConnectModal } from "./components/JudgeConnectModal";
-import { RouteTraceView } from "./components/RouteTraceView";
 import { ToolsHubPanel } from "./components/ToolsHubPanel";
 import { UsagePanel } from "./components/UsagePanel";
 import {
@@ -31,7 +29,7 @@ import {
 } from "./lib/api";
 import type { LedgerEvent, OverviewResponse, PacksResponse, PublicUser } from "./types";
 
-type NavTab = "usage" | "keys" | "billing" | "arena" | "router" | "packs" | "admin";
+type NavTab = "usage" | "keys" | "billing" | "arena" | "packs" | "admin";
 
 export default function App() {
   const [user, setUser] = useState<PublicUser | null>(null);
@@ -156,13 +154,12 @@ export default function App() {
   const primaryNav: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
     { id: "usage", label: "用量信息", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "keys", label: "API keys", icon: <KeyRound className="h-4 w-4" /> },
-    { id: "billing", label: "充值与计价", icon: <Wallet className="h-4 w-4" /> }
+    { id: "billing", label: "订阅与计费", icon: <Wallet className="h-4 w-4" /> }
   ];
 
   const workbenchNav: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
-    { id: "packs", label: "工具与 MCP 托管", icon: <Boxes className="h-4 w-4" /> },
-    { id: "arena", label: "在线实测台", icon: <Zap className="h-4 w-4" /> },
-    { id: "router", label: "路由解剖台", icon: <Cpu className="h-4 w-4" /> }
+    { id: "packs", label: "Profile 与 MCP 托管", icon: <Boxes className="h-4 w-4" /> },
+    { id: "arena", label: "在线实测台", icon: <Zap className="h-4 w-4" /> }
   ];
 
   const renderSidebarContent = () => (
@@ -280,7 +277,8 @@ export default function App() {
                   )}
                 </div>
                 <div className="truncate font-mono text-[11px] text-slate-500">
-                  余额 ¥{user.balanceYuan.toFixed(4)}
+                  {user.subscription?.planId === "pro" ? "专业版 ¥16.6/月" : "基础版 ¥7.9/月"} · 余额 ¥
+                  {user.balanceYuan.toFixed(2)}
                 </div>
               </div>
             </div>
@@ -359,10 +357,14 @@ export default function App() {
           <div className="flex items-center gap-2.5">
             <button
               onClick={() => setActiveTab("billing")}
-              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE] sm:inline-flex"
+              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE] sm:inline-flex"
             >
               <Wallet className="h-3.5 w-3.5 text-[#4D6BFE]" />
-              ¥{user.balanceYuan.toFixed(4)}
+              <span className="font-semibold text-[#4D6BFE]">
+                {user.subscription?.planId === "pro" ? "专业版" : "基础版"}
+              </span>
+              <span className="text-slate-300">|</span>
+              <span className="font-mono">¥{user.balanceYuan.toFixed(2)}</span>
             </button>
             <button
               onClick={() => setConnectOpen(true)}
@@ -393,6 +395,11 @@ export default function App() {
               tokens={overview?.tokens ?? null}
               events={events}
               refreshSignal={refreshSignal}
+              onUserUpdated={(u) => {
+                setUser(u);
+                void fetchDashboardData();
+                setRefreshSignal((s) => s + 1);
+              }}
             />
           )}
           {activeTab === "arena" && (
@@ -404,11 +411,12 @@ export default function App() {
               }}
             />
           )}
-          {activeTab === "router" && <RouteTraceView />}
           {activeTab === "packs" && (
             <ToolsHubPanel
+              user={user}
               packs={packs}
               refreshSignal={refreshSignal}
+              onNavigateBilling={() => setActiveTab("billing")}
               onRefresh={() => {
                 void fetchDashboardData();
                 setRefreshSignal((s) => s + 1);

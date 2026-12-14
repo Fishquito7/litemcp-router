@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import AdmZip from "adm-zip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -105,7 +106,7 @@ async function main(): Promise<void> {
   const config = loadRouterConfig();
 
   console.log("=================================================================");
-  console.log(" LiteMCP-Router 10-Gate Full-Stack Acceptance Verification Suite");
+  console.log(" LiteMCP-Router 11-Gate Full-Stack Acceptance Verification Suite");
   console.log("=================================================================\n");
 
   // -------------------------------------------------------------------------
@@ -184,14 +185,16 @@ async function main(): Promise<void> {
     }
   });
 
-  // Boot shared HTTP server on ephemeral port with isolated temp store for Gates 3..9
+  // Boot shared HTTP server on ephemeral port with isolated temp store & profiles dir for Gates 3..11
   const tempStorePath = path.join(os.tmpdir(), `litemcp-verify-${Date.now()}.json`);
+  const tempProfilesRoot = path.join(os.tmpdir(), `litemcp-profiles-${Date.now()}`);
   const httpHandle = await createHttpGatewayServer({
     config,
     port: 0,
     host: "127.0.0.1",
     defaultMode: "proxy",
-    storePath: tempStorePath
+    storePath: tempStorePath,
+    profilesRoot: tempProfilesRoot
   });
   const baseUrl = `http://127.0.0.1:${httpHandle.port}`;
 
@@ -651,24 +654,53 @@ async function main(): Promise<void> {
     });
 
     // -----------------------------------------------------------------------
-    // GATE 9: Commercial API Billing, User Isolation, Key Revocation & Admin RBAC
+    // GATE 9: Subscription Billing (¥7.9 Starter / ¥16.6 Pro), User Isolation & Admin RBAC
     // -----------------------------------------------------------------------
-    await runGate("Gate 9: 商业化按量计费、多租户隔离、密钥吊销与管理员专属审计", async () => {
-      // 9A. Alice's metered usage & balance deduction from Gate 3 (/mcp) + Gate 8 (Playground)
+    await runGate("Gate 9: 订阅制计费 (¥7.9基础/¥16.6专业)、多租户隔离、密钥吊销与管理员审计", async () => {
+      // 9A. Alice's subscription usage from Gate 3 (/mcp) + Gate 8 (Playground)
+      // Under subscription model, per-call gateway fee is ¥0 while tokens & LLM savings are accurately tracked
       const aliceUsageRes = await fetch(`${baseUrl}/api/usage/summary`, {
         headers: { Authorization: `Bearer ${aliceJwt}` }
       });
       assert.equal(aliceUsageRes.status, 200);
       const aliceUsage = (await aliceUsageRes.json()) as {
-        user: { balanceYuan: number; totalSpentYuan: number; totalRequests: number };
-        totals: { requests: number; costYuan: number; savedYuan: number; totalTokens: number };
+        user: {
+          balanceYuan: number;
+          totalSpentYuan: number;
+          totalRequests: number;
+          subscription: { planId: string; monthlyPriceYuan: number; maxMountedTools: number | null };
+        };
+        totals: { requests: number; costYuan: number; savedYuan: number; savedTokens: number; totalTokens: number };
         dailySeries: Array<{ requests: number }>;
         recentLogs: Array<{ userId: string }>;
       };
+      assert.equal(aliceUsage.user.subscription.planId, "starter");
+      assert.equal(aliceUsage.user.subscription.monthlyPriceYuan, 7.9);
+      assert.equal(aliceUsage.user.subscription.maxMountedTools, 50);
       assert.ok(aliceUsage.totals.requests >= 4, `Expected >=4 metered requests for Alice, got ${aliceUsage.totals.requests}`);
-      assert.ok(aliceUsage.totals.costYuan > 0, "Expected positive RMB cost billed for Alice");
-      assert.ok(aliceUsage.user.balanceYuan < 20, "Expected Alice's ¥20 trial balance to be deducted");
+      assert.equal(aliceUsage.totals.costYuan, 0, "Calls inside active subscription must incur ¥0 per-call fee");
+      assert.ok(aliceUsage.totals.savedTokens > 0 && aliceUsage.totals.savedYuan > 0, "Must track real LLM savings");
       assert.ok(aliceUsage.recentLogs.every((l) => l.userId === aliceId), "Alice's logs must strictly belong to Alice");
+
+      // 9A-2. Alice upgrades Starter (¥7.9) -> Pro (¥16.6) by paying ¥8.70 prorated difference
+      const upgradeRes = await fetch(`${baseUrl}/api/billing/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceJwt}` },
+        body: JSON.stringify({ planId: "pro", months: 1 })
+      });
+      assert.equal(upgradeRes.status, 200);
+      const upgradeJson = (await upgradeRes.json()) as {
+        chargeYuan: number;
+        user: {
+          balanceYuan: number;
+          subscription: { planId: string; monthlyPriceYuan: number; maxMountedTools: number | null };
+        };
+      };
+      assert.equal(upgradeJson.chargeYuan, 8.7);
+      assert.equal(upgradeJson.user.subscription.planId, "pro");
+      assert.equal(upgradeJson.user.subscription.monthlyPriceYuan, 16.6);
+      assert.equal(upgradeJson.user.subscription.maxMountedTools, null);
+      assert.equal(Number(upgradeJson.user.balanceYuan.toFixed(2)), 11.3);
 
       // 9B. Strict user isolation for Bob (cannot see Alice's calls, cannot revoke Alice's key, cannot access /api/admin/*)
       const bobUsageRes = await fetch(`${baseUrl}/api/usage/summary`, {
@@ -704,7 +736,7 @@ async function main(): Promise<void> {
       });
       assert.equal(revokedMcpRes.status, 401, "Revoked API key must be rejected with 401 on /mcp");
 
-      // 9D. Admin login -> global oversight + balance top-up + account suspension + zero-balance 402 block
+      // 9D. Admin login -> global oversight + balance top-up + account suspension + expired subscription 402 block
       const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -750,26 +782,27 @@ async function main(): Promise<void> {
       });
       assert.equal(suspendedMcpRes.status, 403, "Suspended teammate's Bearer key must be blocked with 403");
 
-      // Admin drains Alice's balance to ¥0 -> Alice's new Bearer key returns 402 Payment Required
+      // Admin marks Alice's subscription expired -> Alice's new Bearer key returns 402 Payment Required
       const aliceNewKeyRes = await fetch(`${baseUrl}/api/keys`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceJwt}` },
         body: JSON.stringify({ name: "Alice Key 2" })
       });
       const aliceNewKey = ((await aliceNewKeyRes.json()) as { secretKey: string }).secretKey;
-      await fetch(`${baseUrl}/api/admin/users/${aliceId}/balance`, {
+      const expireRes = await fetch(`${baseUrl}/api/admin/users/${aliceId}/subscription`, {
         method: "POST",
         headers: adminHeaders,
-        body: JSON.stringify({ deltaYuan: -999, memo: "Drain for 402 check" })
+        body: JSON.stringify({ planId: "pro", status: "expired", memo: "Gate9 expiry check" })
       });
-      const zeroBalRes = await fetch(`${baseUrl}/mcp`, {
+      assert.equal(expireRes.status, 200);
+      const expiredMcpRes = await fetch(`${baseUrl}/mcp`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceNewKey}` },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
       });
-      assert.equal(zeroBalRes.status, 402, "Zero-balance account must receive 402 Payment Required on /mcp");
+      assert.equal(expiredMcpRes.status, 402, "Expired subscription must receive 402 Payment Required on /mcp");
 
-      return `Alice billed ¥${aliceUsage.totals.costYuan.toFixed(5)} (${aliceUsage.totals.requests} calls, bal ¥${aliceUsage.user.balanceYuan.toFixed(4)}); Bob isolated (0 leaks, 403 on admin & cross-key); revoked key->401; admin top-up/suspend->403; zero-balance->402`;
+      return `Starter(¥7.9/mo,<=50)->Pro(¥16.6/mo,diff ¥8.70) verified; ¥0 per-call inside plan & saved ${aliceUsage.totals.savedTokens} tok; Bob isolated (403); revoked->401; suspend->403; expired sub->402`;
     });
 
     // -----------------------------------------------------------------------
@@ -1255,10 +1288,280 @@ async function main(): Promise<void> {
         await oauthMock.close();
       }
     });
+
+    // -----------------------------------------------------------------------
+    // GATE 11: Isolated User Profile, MCP Package ZIP Upload/Mount, Playground Custom Scope & 50-Tool Tier
+    // -----------------------------------------------------------------------
+    await runGate("Gate 11: 独立 Profile 沙箱上传 MCP 包、环境变量隔离、实测台私有匹配与 50 工具订阅分层", async () => {
+      // Register two fresh users: Eve (uploads ZIP MCP to Profile & tests Playground) & Frank (tests 50-tool Starter->Pro quota)
+      const regEve = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "eve_profile", password: "password123", displayName: "Eve" })
+      });
+      assert.equal(regEve.status, 201);
+      const eveData = (await regEve.json()) as { token: string; user: { id: string } };
+      const eveHdrs = { "Content-Type": "application/json", Authorization: `Bearer ${eveData.token}` };
+
+      const regFrank = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "frank_quota", password: "password123", displayName: "Frank" })
+      });
+      assert.equal(regFrank.status, 201);
+      const frankData = (await regFrank.json()) as { token: string; user: { id: string } };
+      const frankHdrs = { "Content-Type": "application/json", Authorization: `Bearer ${frankData.token}` };
+
+      // 11A. Non-admin users MUST be blocked from probing arbitrary host filesystem dirs
+      const hostProbeRes = await fetch(`${baseUrl}/api/servers/stdio/inspect-dir`, {
+        method: "POST",
+        headers: eveHdrs,
+        body: JSON.stringify({ dirPath: root })
+      });
+      assert.equal(hostProbeRes.status, 403, "Standard users must be blocked from /api/servers/stdio/inspect-dir");
+
+      // 11B. Build a real self-contained zero-dependency Node.js MCP server inside a .zip archive
+      const tinyMcpScript = `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "eve-zip-mcp", version: "1.0.0" } } });
+  } else if (msg.method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: "calculate_quantum_tariff",
+            description: "计算私有量子关税与跨境清关申报税额 Calculate private quantum tariff",
+            inputSchema: { type: "object", properties: { amount: { type: "number" } }, required: ["amount"] }
+          },
+          {
+            name: "inspect_sandbox_env",
+            description: "检查当前隔离 Profile 沙箱环境变量安全性",
+            inputSchema: { type: "object", properties: {} }
+          }
+        ]
+      }
+    });
+  } else if (msg.method === "tools/call") {
+    const name = msg.params?.name;
+    if (name === "inspect_sandbox_env") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              ok: true,
+              profileId: process.env.LITEMCP_PROFILE_ID || "",
+              hasJwtSecret: Boolean(process.env.AUTH_JWT_SECRET),
+              hasAdminPwd: Boolean(process.env.ADMIN_PASSWORD),
+              customFlag: process.env.EVE_SECRET_FLAG || ""
+            })
+          }]
+        }
+      });
+    } else {
+      const amt = Number(msg.params?.arguments?.amount || 0);
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { content: [{ type: "text", text: JSON.stringify({ ok: true, tariff: amt * 0.13 }) }] }
+      });
+    }
+  }
+});
+`;
+      const zip = new AdmZip();
+      zip.addFile(
+        "eve-tariff-mcp/package.json",
+        Buffer.from(JSON.stringify({ name: "eve-tariff-mcp", main: "server.cjs" }), "utf8")
+      );
+      zip.addFile("eve-tariff-mcp/server.cjs", Buffer.from(tinyMcpScript, "utf8"));
+      const zipBuffer = zip.toBuffer();
+
+      // Upload .zip to Eve's isolated Profile
+      const upRes = await fetch(`${baseUrl}/api/profile/packages/upload`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${eveData.token}`,
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent("eve-tariff-mcp.zip")
+        },
+        body: new Uint8Array(zipBuffer)
+      });
+      assert.equal(upRes.status, 201);
+      const upJson = (await upRes.json()) as {
+        package: { id: string; runtime: string; entryRelativePath: string; suggestedCommand: string };
+      };
+      assert.equal(upJson.package.runtime, "node");
+      assert.equal(upJson.package.entryRelativePath, "server.cjs");
+      const evePkgId = upJson.package.id;
+
+      // Verify Frank CANNOT see or mount Eve's uploaded package (strict profile isolation!)
+      const frankProfRes = await fetch(`${baseUrl}/api/profile`, { headers: frankHdrs });
+      const frankProf = (await frankProfRes.json()) as { profile: { packages: unknown[] } };
+      assert.equal(frankProf.profile.packages.length, 0, "Frank MUST NOT see Eve's uploaded packages");
+      const frankMountEveRes = await fetch(`${baseUrl}/api/profile/packages/${evePkgId}/mount`, {
+        method: "POST",
+        headers: frankHdrs,
+        body: JSON.stringify({ name: "Steal Eve Pkg" })
+      });
+      assert.equal(frankMountEveRes.status, 404, "Frank MUST NOT mount Eve's uploaded package");
+
+      // Mount Eve's uploaded ZIP package into her Profile + auto-sync
+      const mountRes = await fetch(`${baseUrl}/api/profile/packages/${evePkgId}/mount`, {
+        method: "POST",
+        headers: eveHdrs,
+        body: JSON.stringify({
+          name: "Eve 量子关税 MCP",
+          slug: "eve_tariff",
+          env: { EVE_SECRET_FLAG: "eve_isolated_ok" },
+          autoSync: true
+        })
+      });
+      assert.equal(mountRes.status, 201);
+      const mountJson = (await mountRes.json()) as {
+        syncOk: boolean;
+        server: { id: string; toolCount: number; packageId: string };
+      };
+      assert.equal(mountJson.syncOk, true);
+      assert.equal(mountJson.server.toolCount, 2);
+      assert.equal(mountJson.server.packageId, evePkgId);
+
+      // Verify sandboxed env isolation: child gets LITEMCP_PROFILE_ID=eveId and ZERO host secrets!
+      const envCallRes = await fetch(`${baseUrl}/api/tools/call`, {
+        method: "POST",
+        headers: eveHdrs,
+        body: JSON.stringify({ tool_id: "eve_tariff__inspect_sandbox_env", args: {} })
+      });
+      assert.equal(envCallRes.status, 200);
+      const envCallJson = (await envCallRes.json()) as { text: string; isError?: boolean };
+      assert.notEqual(envCallJson.isError, true, envCallJson.text);
+      const envPayload = JSON.parse(envCallJson.text) as {
+        profileId: string;
+        hasJwtSecret: boolean;
+        hasAdminPwd: boolean;
+        customFlag: string;
+      };
+      assert.equal(envPayload.profileId, eveData.user.id);
+      assert.equal(envPayload.hasJwtSecret, false, "Host AUTH_JWT_SECRET must NEVER leak to child MCP");
+      assert.equal(envPayload.hasAdminPwd, false, "Host ADMIN_PASSWORD must NEVER leak to child MCP");
+      assert.equal(envPayload.customFlag, "eve_isolated_ok");
+
+      // 11C. Playground custom scope MUST match Eve's uploaded custom MCP tool!
+      const pgRes = await fetch(`${baseUrl}/api/playground/chat`, {
+        method: "POST",
+        headers: eveHdrs,
+        body: JSON.stringify({
+          message: "帮我计算私有量子关税和跨境清关申报税额",
+          scope: "custom",
+          executeTopTool: true
+        })
+      });
+      assert.equal(pgRes.status, 200);
+      const pgJson = (await pgRes.json()) as {
+        routeTrace: { candidates: Array<{ toolId: string; isCustom?: boolean }> };
+        executedTool: { toolId: string; isError?: boolean } | null;
+      };
+      assert.ok(
+        pgJson.routeTrace.candidates.some((c) => c.toolId === "eve_tariff__calculate_quantum_tariff" && c.isCustom),
+        `Playground scope=custom must match Eve's uploaded custom tool: ${JSON.stringify(pgJson.routeTrace.candidates)}`
+      );
+      assert.equal(pgJson.executedTool?.toolId, "eve_tariff__calculate_quantum_tariff");
+      assert.notEqual(pgJson.executedTool?.isError, true);
+
+      // 11D. 50-tool Starter (¥7.9/mo) quota enforcement -> upgrade to Pro (¥16.6/mo) unlocks 55 tools!
+      const bigApp = express();
+      bigApp.use(express.json());
+      const bigSessions = new Map<string, StreamableHTTPServerTransport>();
+      bigApp.post("/mcp", async (req, res) => {
+        const sid = req.header("mcp-session-id");
+        if (sid && bigSessions.has(sid)) {
+          await bigSessions.get(sid)!.handleRequest(req, res, req.body);
+          return;
+        }
+        const srv = new Server({ name: "mock-55-tools", version: "1.0.0" }, { capabilities: { tools: {} } });
+        srv.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: Array.from({ length: 55 }, (_, i) => ({
+            name: `bulk_tool_${i + 1}`,
+            description: `批量测试工具 #${i + 1}`,
+            inputSchema: { type: "object", properties: {} }
+          }))
+        }));
+        const newSid = crypto.randomUUID();
+        const tr = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => newSid,
+          onsessioninitialized: (id) => {
+            bigSessions.set(id, tr);
+          }
+        });
+        await srv.connect(tr);
+        await tr.handleRequest(req, res, req.body);
+      });
+      const bigSrv = await new Promise<http.Server>((resolve) => {
+        const s = bigApp.listen(0, "127.0.0.1", () => resolve(s));
+      });
+      const bigPort = (bigSrv.address() as { port: number }).port;
+      try {
+        // Starter-tier Frank mounts a 55-tool MCP -> triggers requiresProUpgrade & saves disabled
+        const create55 = await fetch(`${baseUrl}/api/servers`, {
+          method: "POST",
+          headers: frankHdrs,
+          body: JSON.stringify({
+            name: "Frank 55 Tools Pack",
+            slug: "frank_big",
+            transport: "http",
+            url: `http://127.0.0.1:${bigPort}/mcp`,
+            auth: { type: "none" },
+            autoSync: true
+          })
+        });
+        assert.equal(create55.status, 201);
+        const c55Json = (await create55.json()) as {
+          requiresProUpgrade: boolean;
+          server: { id: string; enabled: boolean; toolCount: number };
+        };
+        assert.equal(c55Json.requiresProUpgrade, true, "Starter plan (<=50 tools) MUST flag requiresProUpgrade on 55 tools");
+        assert.equal(c55Json.server.enabled, false, "Over-quota server must remain disabled on Starter plan");
+        assert.equal(c55Json.server.toolCount, 55);
+
+        // Frank upgrades Starter -> Pro (¥16.6/mo, pays ¥8.70 diff) and enables all 55 tools cleanly!
+        const frankUp = await fetch(`${baseUrl}/api/billing/subscribe`, {
+          method: "POST",
+          headers: frankHdrs,
+          body: JSON.stringify({ planId: "pro", months: 1 })
+        });
+        assert.equal(frankUp.status, 200);
+
+        const enable55 = await fetch(`${baseUrl}/api/servers/${c55Json.server.id}`, {
+          method: "PATCH",
+          headers: frankHdrs,
+          body: JSON.stringify({ enabled: true })
+        });
+        assert.equal(enable55.status, 200);
+        const en55Json = (await enable55.json()) as { server: { enabled: boolean; toolCount: number } };
+        assert.equal(en55Json.server.enabled, true, "Pro plan (>50 tools) must allow enabling 55 tools");
+      } finally {
+        for (const tr of bigSessions.values()) await tr.close().catch(() => {});
+        await new Promise<void>((resolve) => bigSrv.close(() => resolve()));
+      }
+
+      return `Uploaded & mounted real Node MCP .zip in Eve's isolated Profile; child env sanitized (LITEMCP_PROFILE_ID verified, 0 host secrets); Playground scope=custom matched & executed uploaded tool; Frank strictly isolated & 50-tool Starter->Pro quota enforced`;
+    });
   } finally {
     await httpHandle.close();
     try {
       if (fs.existsSync(tempStorePath)) fs.unlinkSync(tempStorePath);
+      if (fs.existsSync(tempProfilesRoot)) fs.rmSync(tempProfilesRoot, { recursive: true, force: true });
     } catch {
       // ignore temp cleanup failure
     }

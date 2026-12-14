@@ -9,6 +9,7 @@ import type { SouthboundProcessPool } from "../pool/processPool.js";
 import type {
   OpcDomain,
   RouteCandidate,
+  RouteScope,
   RouterConfig,
   RouteTraceResult,
   ToolDefinition
@@ -21,6 +22,7 @@ import { MarkovTransitionGraph } from "./markovGraph.js";
 export interface RouteOptions {
   queries: string[];
   domain?: OpcDomain;
+  scope?: RouteScope;
   topK?: number;
   lastToolId?: string;
   enablePrewarm?: boolean;
@@ -37,10 +39,23 @@ interface UserRouterOverlay {
   embeddingMatrix: Float32Array;
 }
 
+function humanizeIdentifier(raw: string): string {
+  return raw
+    .replace(/__/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function buildToolIndexText(t: ToolDefinition): string {
   const reqParams = (t.inputSchema.required ?? []).join(", ");
   const paramKeys = Object.keys(t.inputSchema.properties ?? {}).slice(0, 6).join(", ");
   const tags = t.tagsZh.join(" / ");
+  if (t.isCustom) {
+    const cleanName = humanizeIdentifier(t.originalName);
+    return `${t.domainZh} | ${t.toolId} | ${cleanName} | ${tags} | ${t.description} | params: ${reqParams || paramKeys}`;
+  }
   return `${t.domainZh} | ${t.toolId} | ${t.summaryZh} | ${tags} | ${t.description} | params: ${reqParams || paramKeys}`;
 }
 
@@ -190,6 +205,15 @@ export class HybridSemanticRouter {
     }
   }
 
+  async getUserCustomSchemaTokens(userId?: string): Promise<number> {
+    if (!userId) return 0;
+    const overlay = await this.getOrBuildUserOverlay(userId);
+    if (!overlay) return 0;
+    let sum = 0;
+    for (const v of overlay.rawTokensById.values()) sum += v;
+    return sum;
+  }
+
   getEmbedBackend() {
     return this.embedder.getBackend();
   }
@@ -222,7 +246,7 @@ export class HybridSemanticRouter {
 
     // 2. Distributional peak salience (z-score above catalog background)
     const hasStats = sampleCount >= 15 && stdCos > 1e-6;
-    const z = hasStats ? (vectorScore - meanCos) / stdCos : vecAbs * 4.4;
+    const z = hasStats ? (vectorScore - meanCos) / stdCos : vecAbs * 6.0;
     const vecZ = Math.max(0, Math.min(1, (z - 1.8) / 2.6));
 
     // 3. Semantic confidence requires above-floor cosine reinforced by peak salience
@@ -235,12 +259,18 @@ export class HybridSemanticRouter {
     // 5. Dual-signal fusion
     let conf = 0.52 * semConf + 0.48 * bmConf;
 
-    // 5a. Pure-semantic cross-lingual rescue (Zh -> En queries with 0 BM25 overlap)
-    if (vecAbs >= 0.50 && z >= 3.7) {
-      conf = Math.max(conf, semConf * 0.90);
+    // 5a. Pure-semantic cross-lingual rescue (Zh -> En queries with 0 BM25 overlap,
+    //     including large single-domain custom MCP clusters like 285-tool REA where domain elevation
+    //     raises catalog meanCos and compresses z-score while vecAbs stays >= 0.34).
+    if (vecAbs >= 0.34 && (!hasStats || z >= 2.15)) {
+      const crossLingualConf = Math.min(
+        0.95,
+        0.37 + (vecAbs - 0.34) * 0.82 + Math.max(0, Math.min(0.18, (z - 2.15) * 0.045))
+      );
+      conf = Math.max(conf, crossLingualConf, semConf * 0.90);
     }
     // 5b. Strong lexical + statistical semantic outlier rescue (En query on Zh-majority catalog)
-    if (bmConf >= 0.50 && z >= 3.2 && vectorScore >= cal.vecNoiseFloor - 0.03) {
+    if (bmConf >= 0.50 && (!hasStats || z >= 3.0) && vectorScore >= cal.vecNoiseFloor - 0.03) {
       conf = Math.max(conf, 0.40 + 0.48 * bmConf);
     }
     // 5c. Dual-path consensus boost when BOTH semantic & lexical agree on the same tool
@@ -255,7 +285,8 @@ export class HybridSemanticRouter {
     query: string,
     domain: OpcDomain | undefined,
     lastToolId: string | undefined,
-    overlay: UserRouterOverlay | null
+    overlay: UserRouterOverlay | null,
+    includeBuiltin: boolean
   ): Promise<{
     ranked: Array<{
       tool: ToolDefinition;
@@ -280,7 +311,7 @@ export class HybridSemanticRouter {
 
     // 1. BM25 retrieval across built-in catalog + strictly isolated user custom overlay
     const tBm0 = performance.now();
-    const globalBm25Hits = this.bm25.search(query, domain, 40);
+    const globalBm25Hits = includeBuiltin ? this.bm25.search(query, domain, 40) : [];
     const userBm25Hits = overlay ? overlay.bm25.search(query, domain, 40) : [];
     const combinedBm25 = [...globalBm25Hits, ...userBm25Hits].sort((a, b) => b.score - a.score);
     const bm25Ms = performance.now() - tBm0;
@@ -306,19 +337,21 @@ export class HybridSemanticRouter {
     let cosSqSum = 0;
     let cosCount = 0;
 
-    for (let i = 0; i < this.tools.length; i++) {
-      const tool = this.tools[i];
-      let dot = 0;
-      const offset = i * dim;
-      for (let d = 0; d < dim; d++) {
-        dot += qVec[d] * mat[offset + d];
+    if (includeBuiltin) {
+      for (let i = 0; i < this.tools.length; i++) {
+        const tool = this.tools[i];
+        let dot = 0;
+        const offset = i * dim;
+        for (let d = 0; d < dim; d++) {
+          dot += qVec[d] * mat[offset + d];
+        }
+        cosSum += dot;
+        cosSqSum += dot * dot;
+        cosCount += 1;
+        if (domain && tool.domain !== domain) continue;
+        cosAllMap.set(tool.toolId, dot);
+        vecScored.push({ tool, score: dot });
       }
-      cosSum += dot;
-      cosSqSum += dot * dot;
-      cosCount += 1;
-      if (domain && tool.domain !== domain) continue;
-      cosAllMap.set(tool.toolId, dot);
-      vecScored.push({ tool, score: dot });
     }
 
     if (overlay) {
@@ -372,7 +405,7 @@ export class HybridSemanticRouter {
 
     for (const toolId of candidateIds) {
       const userTool = overlay?.toolById.get(toolId);
-      const globalIdx = this.toolIndexById.get(toolId);
+      const globalIdx = includeBuiltin ? this.toolIndexById.get(toolId) : undefined;
       const tool = userTool ?? (globalIdx !== undefined ? this.tools[globalIdx] : undefined);
       if (!tool) continue;
       if (domain && tool.domain !== domain) continue;
@@ -426,8 +459,13 @@ export class HybridSemanticRouter {
     }
 
     const tStart = performance.now();
-    const overlay = await this.getOrBuildUserOverlay(options.userId);
-    const totalVisibleTools = this.tools.length + (overlay ? overlay.tools.length : 0);
+    const effectiveScope: RouteScope =
+      options.scope ?? (this.pool.shouldIncludeBuiltinTools(options.userId) ? "all" : "custom");
+    const includeBuiltin = effectiveScope !== "custom";
+    const includeCustom = effectiveScope !== "builtin";
+    const overlay = includeCustom ? await this.getOrBuildUserOverlay(options.userId) : null;
+    const totalVisibleTools =
+      (includeBuiltin ? this.tools.length : 0) + (overlay ? overlay.tools.length : 0);
     const minConfidenceThreshold = this.config.router.minConfidenceThreshold ?? 0.35;
 
     const queries = options.queries
@@ -450,7 +488,7 @@ export class HybridSemanticRouter {
     }> = [];
 
     for (const q of queries) {
-      const res = await this.scoreSingleQuery(q, options.domain, options.lastToolId, overlay);
+      const res = await this.scoreSingleQuery(q, options.domain, options.lastToolId, overlay, includeBuiltin);
       totalBm25Ms += res.bm25Ms;
       totalVectorMs += res.vectorMs;
       totalFusionMs += res.fusionMs;
@@ -533,6 +571,7 @@ export class HybridSemanticRouter {
         domainZh: item.tool.domainZh,
         description: item.tool.description,
         summaryZh: item.tool.summaryZh,
+        isCustom: Boolean(item.tool.isCustom),
         bm25Score: item.bm25Score,
         bm25Rank: item.bm25Rank,
         vectorScore: item.vectorScore,
@@ -585,6 +624,7 @@ export class HybridSemanticRouter {
     return {
       queries,
       domain: options.domain,
+      scope: effectiveScope,
       lastToolId: options.lastToolId,
       embedBackend: this.embedder.getBackend(),
       embedModel: this.embedder.getModelLabel(),

@@ -8,11 +8,13 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { OAuthManager } from "../auth/oauthManager.js";
 import type { PlatformStore } from "../billing/platformStore.js";
 import { getProjectRoot } from "../config/loadConfig.js";
+import type { ProfileManager } from "../profile/profileManager.js";
 import type {
   ConfiguredCachedTool,
   ConfiguredDownstreamServer,
   CustomMcpServerRecord,
   JsonSchemaObject,
+  RouteScope,
   RouterConfig,
   ServerRuntimeState,
   ServerStatusSnapshot,
@@ -65,6 +67,7 @@ export class SouthboundProcessPool {
   private readonly config: RouterConfig;
   private readonly store?: PlatformStore;
   private readonly oauth?: OAuthManager;
+  private readonly profileManager?: ProfileManager;
   private readonly sandboxCatalog: OpcSandboxCatalog;
   private readonly realServers = new Map<string, RealServerHandle>();
   private readonly userHandles = new Map<string, UserServerHandle>();
@@ -73,10 +76,14 @@ export class SouthboundProcessPool {
   private readonly listeners = new Set<PoolStateListener>();
   private reaperTimer: NodeJS.Timeout | null = null;
 
-  constructor(config: RouterConfig, deps?: { store?: PlatformStore; oauth?: OAuthManager }) {
+  constructor(
+    config: RouterConfig,
+    deps?: { store?: PlatformStore; oauth?: OAuthManager; profileManager?: ProfileManager }
+  ) {
     this.config = config;
     this.store = deps?.store;
     this.oauth = deps?.oauth;
+    this.profileManager = deps?.profileManager;
     this.sandboxCatalog = new OpcSandboxCatalog();
     this.initializeRegistry();
     this.startReaper();
@@ -630,9 +637,23 @@ export class SouthboundProcessPool {
     return list;
   }
 
-  getToolsForUser(userId?: string): ToolDefinition[] {
-    const base = this.getAllTools();
-    if (!userId) return base;
+  shouldIncludeBuiltinTools(userId?: string): boolean {
+    if (!userId || !this.store) return true;
+    return this.store.getUserProfileSettings(userId).includeBuiltinTools;
+  }
+
+  getToolsForUser(userId?: string, scope?: RouteScope): ToolDefinition[] {
+    const includeBuiltin =
+      scope === "builtin"
+        ? true
+        : scope === "custom"
+          ? false
+          : scope === "all"
+            ? true
+            : this.shouldIncludeBuiltinTools(userId);
+    const includeCustom = scope !== "builtin";
+    const base = includeBuiltin ? this.getAllTools() : [];
+    if (!userId || !includeCustom) return base;
     const custom = this.getUserCustomTools(userId);
     return custom.length > 0 ? [...base, ...custom] : base;
   }
@@ -804,35 +825,58 @@ export class SouthboundProcessPool {
           let rawCwd = server.cwd ? stripOuterQuotes(server.cwd) : "";
           if (!rawCmd) throw new Error("stdio 服务缺少启动命令");
 
-          // If rawCmd points to a directory (e.g. C:\Users\...\REA-MCP), auto-resolve its launcher
-          if (fs.existsSync(rawCmd) && fs.statSync(rawCmd).isDirectory()) {
-            const inspected = inspectLocalStdioDirectory(rawCmd);
-            rawCmd = inspected.command;
-            if (rawArgs.length === 0) rawArgs = inspected.args;
-            if (!rawCwd) rawCwd = inspected.cwd;
+          const owner = this.store?.getUserById(server.ownerUserId);
+          const isAdmin = owner?.role === "admin";
+
+          // If admin/localhost pasted a local directory path directly into command, auto-resolve its launcher
+          if (!server.packageId && (isAdmin || process.env.ALLOW_HOST_STDIO_PATHS === "true")) {
+            if (fs.existsSync(rawCmd) && fs.statSync(rawCmd).isDirectory()) {
+              const inspected = inspectLocalStdioDirectory(rawCmd);
+              rawCmd = inspected.command;
+              if (rawArgs.length === 0) rawArgs = inspected.args;
+              if (!rawCwd) rawCwd = inspected.cwd;
+            }
           }
 
-          const resolvedCmd = rawCmd === "node" ? process.execPath : rawCmd;
-          const cwd = rawCwd ? path.resolve(root, rawCwd) : root;
-          if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
-            throw new Error(`工作目录不存在: ${cwd}`);
+          if (this.profileManager) {
+            const plan = this.profileManager.resolveProfileStdioExecution({
+              userId: server.ownerUserId,
+              isAdmin,
+              command: rawCmd,
+              args: rawArgs,
+              cwd: rawCwd || undefined,
+              packageId: server.packageId,
+              profileRelativeCwd: server.profileRelativeCwd,
+              extraEnv: resolved.env
+            });
+            transport = new StdioClientTransport({
+              command: plan.command,
+              args: plan.args,
+              cwd: plan.cwd,
+              env: plan.env,
+              stderr: "pipe"
+            });
+          } else {
+            const resolvedCmd = rawCmd === "node" ? process.execPath : rawCmd;
+            const cwd = rawCwd ? path.resolve(root, rawCwd) : root;
+            if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+              throw new Error(`工作目录不存在: ${cwd}`);
+            }
+            const mergedEnv: Record<string, string> = {};
+            for (const [k, v] of Object.entries(process.env)) {
+              if (typeof v === "string") mergedEnv[k] = v;
+            }
+            for (const [k, v] of Object.entries(resolved.env)) {
+              mergedEnv[k] = v;
+            }
+            transport = new StdioClientTransport({
+              command: resolvedCmd,
+              args: rawArgs,
+              cwd,
+              env: mergedEnv,
+              stderr: "pipe"
+            });
           }
-
-          const mergedEnv: Record<string, string> = {};
-          for (const [k, v] of Object.entries(process.env)) {
-            if (typeof v === "string") mergedEnv[k] = v;
-          }
-          for (const [k, v] of Object.entries(resolved.env)) {
-            mergedEnv[k] = v;
-          }
-
-          transport = new StdioClientTransport({
-            command: resolvedCmd,
-            args: rawArgs,
-            cwd,
-            env: mergedEnv,
-            stderr: "pipe"
-          });
           if (transport.stderr) {
             transport.stderr.on("data", (chunk: Buffer) => {
               const text = chunk.toString("utf8");
@@ -937,6 +981,8 @@ export class SouthboundProcessPool {
     server: CustomMcpServerRecord;
     discoveredTools: ConfiguredCachedTool[];
     wakeLatencyMs: number | null;
+    requiresProUpgrade?: boolean;
+    quotaError?: string;
   }> {
     if (!this.store) {
       throw new Error("PlatformStore 未绑定");
@@ -973,10 +1019,20 @@ export class SouthboundProcessPool {
       });
 
       const wakeLatencyMs = handle.wakeLatencyMs;
+      // Check subscription tool-tier quota (Starter ≤ 50 tools -> ¥7.9/mo; Pro > 50 tools -> ¥16.6/mo)
+      const quota = this.store.checkMountedToolQuota(userId, discoveredTools.length, serverId);
+      let requiresProUpgrade = false;
+      let quotaError: string | undefined;
+      if (server.enabled && !quota.allowed) {
+        requiresProUpgrade = true;
+        quotaError = `已发现 ${discoveredTools.length} 个工具，启用后总挂载工具将达 ${quota.projectedTools} 个，超出基础版（¥7.9/月）50 工具上限。已为您保存工具列表但暂未启用，请升级专业版（¥16.6/月）后一键启用。`;
+      }
+
       const updated = this.store.updateCustomServerSyncResult(serverId, userId, {
         cachedTools: discoveredTools,
         lastSyncAt: new Date().toISOString(),
-        lastError: null
+        lastError: quotaError ?? null,
+        enabled: requiresProUpgrade ? false : undefined
       });
 
       // Return stdio subprocess to dormant (0 MB RAM) after metadata sync
@@ -987,7 +1043,9 @@ export class SouthboundProcessPool {
       return {
         server: updated ?? server,
         discoveredTools,
-        wakeLatencyMs
+        wakeLatencyMs,
+        requiresProUpgrade,
+        quotaError
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -3,11 +3,10 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
-  Coins,
+  Crown,
   KeyRound,
   RefreshCw,
-  Sparkles,
-  Wallet
+  Sparkles
 } from "lucide-react";
 import { apiFetch, getCurrentShanghaiMonth, shiftMonth } from "../lib/api";
 import type { PublicApiKey, PublicUser, UsageSummaryResponse } from "../types";
@@ -34,7 +33,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
 }) => {
   const [month, setMonth] = useState(getCurrentShanghaiMonth);
   const [apiKeyId, setApiKeyId] = useState("all");
-  const [metricTab, setMetricTab] = useState<MetricTab>("cost");
+  const [metricTab, setMetricTab] = useState<MetricTab>("tokens");
   const [keys, setKeys] = useState<PublicApiKey[]>([]);
   const [data, setData] = useState<UsageSummaryResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -69,7 +68,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
   const totals = data?.totals;
 
   const getPrimaryVal = (d: (typeof series)[number]) => {
-    if (metricTab === "cost") return d.costYuan;
+    if (metricTab === "cost") return d.savedYuan;
     if (metricTab === "tokens") return d.totalTokens;
     return d.requests;
   };
@@ -88,7 +87,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">用量信息</h1>
           <p className="mt-1 text-xs text-slate-500">
-            按月统计当前账户（<span className="font-medium text-slate-700">{user.username}</span>）的 API 消费金额、Token 消耗与请求明细（北京时间 UTC+8）
+            按月统计当前账户（<span className="font-medium text-slate-700">{user.username}</span>）的订阅配额、API 请求量、路由压缩 Tokens 与为大模型节省的成本（北京时间 UTC+8）
           </p>
         </div>
 
@@ -142,15 +141,40 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="ds-card rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>当月消费金额</span>
-            <Coins className="h-4 w-4 text-[#4D6BFE]" />
+            <span>当前订阅套餐</span>
+            <Crown className="h-4 w-4 text-[#4D6BFE]" />
           </div>
-          <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            ¥{(totals?.costYuan ?? 0).toFixed(4)}
+          <div className="mt-2.5 flex items-baseline gap-2">
+            <span className="text-xl font-bold text-slate-900">
+              {user.subscription?.planId === "pro" ? "专业版" : "基础版"}
+            </span>
+            <span className="font-mono text-sm font-semibold text-[#4D6BFE]">
+              ¥{(user.subscription?.monthlyPriceYuan ?? 7.9).toFixed(1)}/月
+            </span>
           </div>
-          <div className="mt-1.5 flex items-center gap-1 text-xs text-emerald-600">
-            <Sparkles className="h-3.5 w-3.5" />
-            较全量直连已省 ¥{(totals?.savedYuan ?? 0).toFixed(4)}
+          <div className="mt-1.5 flex items-center justify-between text-xs">
+            <span className="text-slate-500">
+              {user.subscription?.maxMountedTools ? `≤ ${user.subscription.maxMountedTools} 工具` : "> 50 工具不限"}
+            </span>
+            <button
+              onClick={() => onNavigate("billing")}
+              className="font-medium text-[#4D6BFE] hover:underline"
+            >
+              升级 / 续费 →
+            </button>
+          </div>
+        </div>
+
+        <div className="ds-card rounded-2xl p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>本月为大模型省下</span>
+            <Sparkles className="h-4 w-4 text-emerald-600" />
+          </div>
+          <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-emerald-600">
+            ¥{(totals?.savedYuan ?? 0).toFixed(4)}
+          </div>
+          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
+            净省 {(totals?.savedTokens ?? 0).toLocaleString()} Tokens · 套餐内调用 ¥0
           </div>
         </div>
 
@@ -170,34 +194,15 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
 
         <div className="ds-card rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>当月计费 Tokens</span>
+            <span>当月路由处理 Tokens</span>
             <KeyRound className="h-4 w-4 text-[#4D6BFE]" />
           </div>
           <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
             {(totals?.totalTokens ?? 0).toLocaleString()}
           </div>
           <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            前缀缓存命中 <span className="font-medium text-emerald-600">{totals?.cacheHitRatePct ?? 0}%</span> · 净省{" "}
-            {(totals?.savedTokens ?? 0).toLocaleString()} tok
-          </div>
-        </div>
-
-        <div className="ds-card rounded-2xl p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>账户可用余额</span>
-            <Wallet className="h-4 w-4 text-[#4D6BFE]" />
-          </div>
-          <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            ¥{user.balanceYuan.toFixed(4)}
-          </div>
-          <div className="mt-1.5 flex items-center justify-between text-xs">
-            <span className="text-slate-400">累计消费 ¥{user.totalSpentYuan.toFixed(4)}</span>
-            <button
-              onClick={() => onNavigate("billing")}
-              className="font-medium text-[#4D6BFE] hover:underline"
-            >
-              计价与账单 →
-            </button>
+            前缀缓存命中 <span className="font-medium text-emerald-600">{totals?.cacheHitRatePct ?? 0}%</span> · 钱包余额 ¥
+            {user.balanceYuan.toFixed(2)}
           </div>
         </div>
       </div>
@@ -208,9 +213,9 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
           <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
             {(
               [
-                { id: "cost", label: "费用 (CNY ¥)" },
-                { id: "tokens", label: "Tokens 消耗" },
-                { id: "requests", label: "API 请求数" }
+                { id: "tokens", label: "Tokens 流量" },
+                { id: "requests", label: "API 请求数" },
+                { id: "cost", label: "节省 LLM 成本 (¥)" }
               ] as const
             ).map((tab) => (
               <button
@@ -243,7 +248,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
             ) : (
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-[#4D6BFE]" />
-                {metricTab === "cost" ? "每日计费金额（人民币元）" : "每日 MCP / 控制台请求次数"}
+                {metricTab === "cost" ? "每日为大模型节省金额（人民币元）" : "每日 MCP / 控制台请求次数"}
               </span>
             )}
           </div>
@@ -372,8 +377,8 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
                 <tr className="border-b border-slate-100 text-slate-400">
                   <th className="py-2 pr-3 font-medium">API Key / 来源</th>
                   <th className="py-2 pr-3 font-medium text-right">请求次数</th>
-                  <th className="py-2 pr-3 font-medium text-right">计费 Tokens</th>
-                  <th className="py-2 font-medium text-right">消费金额</th>
+                  <th className="py-2 pr-3 font-medium text-right">处理 Tokens</th>
+                  <th className="py-2 font-medium text-right">为 LLM 节省</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -391,8 +396,8 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
                       <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
                         {row.totalTokens.toLocaleString()}
                       </td>
-                      <td className="py-2.5 text-right font-mono font-semibold text-slate-900">
-                        ¥{row.costYuan.toFixed(5)}
+                      <td className="py-2.5 text-right font-mono font-semibold text-emerald-600">
+                        ¥{row.savedYuan.toFixed(4)}
                       </td>
                     </tr>
                   ))
@@ -411,7 +416,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
                   <th className="py-2 pr-3 font-medium">工具 ID</th>
                   <th className="py-2 pr-3 font-medium text-right">调用次数</th>
                   <th className="py-2 pr-3 font-medium text-right">均耗时</th>
-                  <th className="py-2 font-medium text-right">消费</th>
+                  <th className="py-2 font-medium text-right">处理 Tokens</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -432,8 +437,8 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
                       <td className="py-2.5 pr-3 text-right font-mono text-slate-500">
                         {row.avgLatencyMs}ms
                       </td>
-                      <td className="py-2.5 text-right font-mono font-semibold text-slate-900">
-                        ¥{row.costYuan.toFixed(5)}
+                      <td className="py-2.5 text-right font-mono font-semibold text-slate-700">
+                        {row.totalTokens.toLocaleString()}
                       </td>
                     </tr>
                   ))
@@ -459,7 +464,7 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
                 <th className="py-2 pr-3 font-medium">工具 / 动作</th>
                 <th className="py-2 pr-3 font-medium text-right">输入 (缓存命中)</th>
                 <th className="py-2 pr-3 font-medium text-right">净输出</th>
-                <th className="py-2 pr-3 font-medium text-right">本次计费</th>
+                <th className="py-2 pr-3 font-medium text-right">套餐计费</th>
                 <th className="py-2 pr-3 font-medium text-right">延迟</th>
                 <th className="py-2 font-medium text-right">状态</th>
               </tr>
@@ -488,8 +493,8 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
                     <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
                       {log.outputTokens.toLocaleString()}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono font-semibold text-slate-900">
-                      ¥{log.costYuan.toFixed(5)}
+                    <td className="py-2.5 pr-3 text-right font-mono text-emerald-600">
+                      套餐内 ¥0
                     </td>
                     <td className="py-2.5 pr-3 text-right font-mono text-slate-500">{log.latencyMs}ms</td>
                     <td className="py-2.5 text-right">

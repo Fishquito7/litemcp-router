@@ -8,11 +8,15 @@ import {
   Code2,
   Copy,
   Cpu,
+  Crown,
   Edit3,
   ExternalLink,
+  FolderArchive,
   Globe,
+  HardDrive,
   KeyRound,
   Lock,
+  Package,
   Play,
   Plus,
   Power,
@@ -26,6 +30,8 @@ import {
   Terminal,
   Trash2,
   Unlink,
+  Upload,
+  Wrench,
   X
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
@@ -36,12 +42,17 @@ import type {
   OAuthGrantMode,
   PacksResponse,
   PublicCustomMcpServer,
-  ServerStatusSnapshot
+  PublicProfilePackage,
+  PublicUser,
+  ServerStatusSnapshot,
+  UserProfileSummary
 } from "../types";
 
 interface ToolsHubPanelProps {
+  user: PublicUser;
   packs: PacksResponse | null;
   onRefresh: () => void;
+  onNavigateBilling?: () => void;
   refreshSignal: number;
 }
 
@@ -236,13 +247,27 @@ function openOAuthLoadingPopup(): Window | null {
 }
 
 export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
+  user,
   packs,
   onRefresh,
+  onNavigateBilling,
   refreshSignal
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<"custom" | "builtin">("custom");
+  const [activeSubTab, setActiveSubTab] = useState<"custom" | "packages" | "builtin">("custom");
   const [customServers, setCustomServers] = useState<PublicCustomMcpServer[]>([]);
+  const [profile, setProfile] = useState<UserProfileSummary | null>(null);
   const [loadingCustom, setLoadingCustom] = useState(false);
+  const [uploadingPkg, setUploadingPkg] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [mountingPkg, setMountingPkg] = useState<PublicProfilePackage | null>(null);
+  const [mountForm, setMountForm] = useState({
+    name: "",
+    slug: "",
+    command: "",
+    argsText: "",
+    domain: "dev",
+    envText: ""
+  });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     type: "info" | "error" | "success";
@@ -250,6 +275,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     actionUrl?: string;
     actionLabel?: string;
     upgradeOAuthServer?: PublicCustomMcpServer;
+    requiresProUpgrade?: boolean;
   } | null>(null);
 
   // Built-in catalog filter & expansion
@@ -285,17 +311,214 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const loadCustomServers = useCallback(async () => {
     setLoadingCustom(true);
     try {
-      const res = await apiFetch<{ ok: boolean; servers: PublicCustomMcpServer[] }>("/api/servers");
-      setCustomServers(res.servers ?? []);
+      const [srvRes, profRes] = await Promise.all([
+        apiFetch<{ ok: boolean; servers: PublicCustomMcpServer[] }>("/api/servers"),
+        apiFetch<{ ok: boolean; profile: UserProfileSummary }>("/api/profile")
+      ]);
+      setCustomServers(srvRes.servers ?? []);
+      setProfile(profRes.profile ?? null);
     } catch (err) {
       setNotice({
         type: "error",
-        text: `加载自定义 MCP 服务失败：${err instanceof Error ? err.message : String(err)}`
+        text: `加载 Profile 与托管服务失败：${err instanceof Error ? err.message : String(err)}`
       });
     } finally {
       setLoadingCustom(false);
     }
   }, []);
+
+  const handleToggleIncludeBuiltin = async () => {
+    if (!profile) return;
+    setBusyId("profile-settings");
+    try {
+      const nextVal = !profile.settings.includeBuiltinTools;
+      const res = await apiFetch<{ ok: boolean; profile: UserProfileSummary }>("/api/profile/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ includeBuiltinTools: nextVal })
+      });
+      setProfile(res.profile);
+      setNotice({
+        type: "success",
+        text: nextVal
+          ? "已开启「路由时混入内置演示工具」，语义路由将同时检索内置工具库与您的个人托管 MCP。"
+          : "已切换为「纯个人 Profile 模式」，语义路由将仅检索您自己上传和托管的私有 MCP 工具！"
+      });
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err)
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleUploadPackageFile = async (file: File) => {
+    setUploadingPkg(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        package: PublicProfilePackage;
+        profile: UserProfileSummary;
+      }>("/api/profile/packages/upload", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent(file.name)
+        },
+        body: file
+      });
+      setProfile(res.profile);
+      setActiveSubTab("packages");
+      setNotice({
+        type: "success",
+        text: `已成功上传并解压「${res.package.originalFileName}」到您的独立 Profile 沙箱（识别运行时：${res.package.runtime.toUpperCase()}，入口：${
+          res.package.entryRelativePath ?? "待手动指定"
+        }）。${res.package.needsDependencyInstall ? "检测到需要安装依赖，请先点击「沙箱安装依赖」再挂载。" : "点击「挂载到 Profile」即可一键同步工具！"}`
+      });
+      // Pre-open mount helper if no dependency install is needed
+      if (!res.package.needsDependencyInstall && res.package.entryRelativePath) {
+        setMountingPkg(res.package);
+        setMountForm({
+          name: res.package.suggestedName,
+          slug: res.package.suggestedSlug,
+          command: res.package.suggestedCommand,
+          argsText: res.package.suggestedArgs.join("\n"),
+          domain: "dev",
+          envText: ""
+        });
+      }
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `上传失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setUploadingPkg(false);
+    }
+  };
+
+  const handleInstallPackageDeps = async (pkg: PublicProfilePackage) => {
+    setBusyId(`install:${pkg.id}`);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        package: PublicProfilePackage;
+        profile: UserProfileSummary;
+      }>(`/api/profile/packages/${encodeURIComponent(pkg.id)}/install`, {
+        method: "POST"
+      });
+      setProfile(res.profile);
+      setNotice({
+        type: "success",
+        text: `已在用户 Profile 隔离环境中完成「${pkg.originalFileName}」依赖安装，现在可点击「挂载到 Profile」。`
+      });
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err)
+      });
+      await loadCustomServers();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmMountPackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mountingPkg) return;
+    setBusyId(`mount:${mountingPkg.id}`);
+    setNotice(null);
+    try {
+      const envObj: Record<string, string> = {};
+      for (const line of mountForm.envText.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.includes("=")) continue;
+        const eqIdx = trimmed.indexOf("=");
+        const k = trimmed.slice(0, eqIdx).trim();
+        const v = trimmed.slice(eqIdx + 1).trim();
+        if (k) envObj[k] = v;
+      }
+
+      const res = await apiFetch<{
+        ok: boolean;
+        server: PublicCustomMcpServer;
+        syncOk: boolean;
+        syncError: string | null;
+        requiresProUpgrade?: boolean;
+        quotaError?: string | null;
+        profile: UserProfileSummary;
+      }>(`/api/profile/packages/${encodeURIComponent(mountingPkg.id)}/mount`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: mountForm.name.trim() || mountingPkg.suggestedName,
+          slug: mountForm.slug.trim() || mountingPkg.suggestedSlug,
+          domain: mountForm.domain,
+          command: mountForm.command.trim() || mountingPkg.suggestedCommand,
+          args: parseArgsText(mountForm.argsText),
+          env: Object.keys(envObj).length > 0 ? envObj : undefined,
+          autoSync: true
+        })
+      });
+      setProfile(res.profile);
+      setMountingPkg(null);
+      if (res.requiresProUpgrade) {
+        setNotice({
+          type: "error",
+          text: res.quotaError || "工具数量超出基础版（50 工具）上限，请升级专业版（¥16.6/月）。",
+          requiresProUpgrade: true
+        });
+      } else if (res.syncOk) {
+        setNotice({
+          type: "success",
+          text: `已将「${res.server.name}」挂载到您的独立 Profile 并同步 ${res.server.toolCount} 个工具！`
+        });
+        setActiveSubTab("custom");
+      } else {
+        setNotice({
+          type: "error",
+          text: `已挂载「${res.server.name}」，但握手同步失败：${res.syncError ?? "请检查启动命令与依赖"}`
+        });
+        setActiveSubTab("custom");
+      }
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `挂载失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeletePackage = async (pkg: PublicProfilePackage) => {
+    const warn =
+      pkg.mountedServerIds.length > 0
+        ? `该包已关联 ${pkg.mountedServerIds.length} 个挂载服务，删除包将同时卸载关联服务并释放 Profile 空间。确定继续？`
+        : `确定从您的 Profile 中永久删除「${pkg.originalFileName}」？`;
+    if (!confirm(warn)) return;
+    setBusyId(`delpkg:${pkg.id}`);
+    try {
+      const res = await apiFetch<{ ok: boolean; profile: UserProfileSummary }>(
+        `/api/profile/packages/${encodeURIComponent(pkg.id)}`,
+        { method: "DELETE" }
+      );
+      setProfile(res.profile);
+      setNotice({ type: "info", text: `已从 Profile 中删除「${pkg.originalFileName}」。` });
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setNotice({ type: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   useEffect(() => {
     void loadCustomServers();
@@ -634,6 +857,8 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           server: PublicCustomMcpServer;
           syncOk: boolean;
           syncError: string | null;
+          requiresProUpgrade?: boolean;
+          quotaError?: string | null;
           oauthAuthorizeUrl?: string | null;
           oauthAutoRegistered?: boolean;
           oauthError?: string | null;
@@ -666,6 +891,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           await loadCustomServers();
           onRefresh();
           return;
+        } else if (res.requiresProUpgrade) {
+          authPopup?.close();
+          setNotice({
+            type: "error",
+            text: res.quotaError || "工具数量超出基础版 50 工具上限，请升级专业版（¥16.6/月）。",
+            requiresProUpgrade: true
+          });
         } else if (res.syncOk) {
           authPopup?.close();
           setNotice({
@@ -713,13 +945,23 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
         ok: boolean;
         discoveredToolsCount: number;
         wakeLatencyMs: number | null;
+        requiresProUpgrade?: boolean;
+        quotaError?: string | null;
       }>(`/api/servers/${encodeURIComponent(srv.id)}/sync`, { method: "POST" });
-      setNotice({
-        type: "success",
-        text: `已同步「${srv.name}」：发现 ${res.discoveredToolsCount} 个工具${
-          res.wakeLatencyMs ? `（握手 ${res.wakeLatencyMs}ms）` : ""
-        }，已热更新至当前账户的私有语义索引。`
-      });
+      if (res.requiresProUpgrade) {
+        setNotice({
+          type: "error",
+          text: res.quotaError || "工具数超出基础版 50 工具上限，请升级专业版（¥16.6/月）后启用。",
+          requiresProUpgrade: true
+        });
+      } else {
+        setNotice({
+          type: "success",
+          text: `已同步「${srv.name}」：发现 ${res.discoveredToolsCount} 个工具${
+            res.wakeLatencyMs ? `（握手 ${res.wakeLatencyMs}ms）` : ""
+          }，已热更新至当前账户的私有语义索引。`
+        });
+      }
       await loadCustomServers();
       onRefresh();
     } catch (err) {
@@ -1007,21 +1249,79 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">工具与 MCP 托管</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            我的 Profile 与 MCP 托管
+          </h1>
           <p className="mt-1 text-xs text-slate-500">
-            自由托管您的私有 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">stdio</code> /{" "}
-            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">HTTP</code> MCP 服务（支持 Bearer 与 OAuth 2.0 鉴权、严格用户隔离），同时可按需调用内置工具库
+            每个账号拥有独立的 Linux 隔离 Profile 空间，支持上传自有 MCP 包（.zip / .tar.gz / .js / .py）一键托管，或接入远程 HTTP / OAuth 2.1 服务
           </p>
         </div>
 
-        <button
-          onClick={() => openCreateModal("http")}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]"
-        >
-          <Plus className="h-4 w-4" />
-          添加自定义 MCP
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setActiveSubTab("packages")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2.5 text-xs font-semibold text-[#4D6BFE] transition hover:bg-indigo-100"
+          >
+            <Upload className="h-4 w-4" />
+            上传 MCP 包
+          </button>
+          <button
+            onClick={() => openCreateModal("http")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]"
+          >
+            <Plus className="h-4 w-4" />
+            添加远程 / 自定义 MCP
+          </button>
+        </div>
       </div>
+
+      {/* Per-User Isolated Profile Status Strip */}
+      {profile && (
+        <div className="ds-card rounded-2xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#EEF2FF] px-2.5 py-1 font-mono font-semibold text-[#4D6BFE]">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Profile: {profile.profileId}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
+                {profile.isolationLevel === "linux_bwrap_namespace"
+                  ? "Linux Namespace (bwrap) 强隔离"
+                  : `Profile 沙箱隔离 (${profile.platform})`}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-slate-600">
+                <Crown className="h-3.5 w-3.5 text-[#4D6BFE]" />
+                工具配额：{profile.toolQuota.mountedToolsCount} /{" "}
+                {profile.toolQuota.maxMountedTools ?? "不限"}
+                {profile.toolQuota.planId === "starter" && (
+                  <button
+                    onClick={() => onNavigateBilling?.()}
+                    className="ml-1 font-sans text-[11px] font-semibold text-[#4D6BFE] hover:underline"
+                  >
+                    升级专业版
+                  </button>
+                )}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-slate-600">
+                <HardDrive className="h-3.5 w-3.5 text-slate-400" />
+                空间：{(profile.storage.usedBytes / (1024 * 1024)).toFixed(1)} /{" "}
+                {Math.round(profile.storage.quotaBytes / (1024 * 1024))} MB（{profile.storage.packageCount} 包）
+              </span>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={profile.settings.includeBuiltinTools}
+                disabled={busyId === "profile-settings"}
+                onChange={() => void handleToggleIncludeBuiltin()}
+                className="accent-[#4D6BFE]"
+              />
+              <span>路由时混入内置演示工具</span>
+            </label>
+          </div>
+        </div>
+      )}
 
       {/* Sub-Navigation Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
@@ -1035,9 +1335,23 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             }`}
           >
             <Lock className="h-3.5 w-3.5" />
-            我的托管 MCP
+            已挂载 MCP
             <span className="rounded-full bg-[#EEF2FF] px-1.5 py-0.2 font-mono text-[11px] text-[#4D6BFE]">
               {customServers.length}
+            </span>
+          </button>
+          <button
+            onClick={() => setActiveSubTab("packages")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 transition ${
+              activeSubTab === "packages"
+                ? "bg-white text-[#4D6BFE] shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <FolderArchive className="h-3.5 w-3.5" />
+            上传 MCP 包到 Profile
+            <span className="rounded-full bg-[#EEF2FF] px-1.5 py-0.2 font-mono text-[11px] text-[#4D6BFE]">
+              {profile?.packages.length ?? 0}
             </span>
           </button>
           <button
@@ -1049,14 +1363,14 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             }`}
           >
             <Server className="h-3.5 w-3.5" />
-            内置工具库
+            内置演示库
             <span className="rounded-full bg-slate-200/80 px-1.5 py-0.2 font-mono text-[11px] text-slate-600">
               {packs?.totalTools ?? 0}
             </span>
           </button>
         </div>
 
-        {activeSubTab === "custom" && (
+        {(activeSubTab === "custom" || activeSubTab === "packages") && (
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <span>
               已启用私有工具：<strong className="font-mono text-[#4D6BFE]">{totalCustomTools}</strong> 个
@@ -1111,6 +1425,15 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                 >
                   <ExternalLink className="h-3 w-3" />
                   立即拉起 OAuth 登录认证
+                </button>
+              )}
+              {notice.requiresProUpgrade && onNavigateBilling && (
+                <button
+                  onClick={onNavigateBilling}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3B57E8]"
+                >
+                  <Crown className="h-3 w-3" />
+                  去升级专业版（¥16.6/月）
                 </button>
               )}
             </div>
@@ -1201,6 +1524,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">
                             {srv.slug}__*
                           </span>
+                          {srv.packageId && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700">
+                              <Package className="h-2.5 w-2.5" />
+                              Profile 包托管
+                            </span>
+                          )}
                           <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-700">
                             {srv.transport === "stdio"
                               ? "STDIO"
@@ -1521,6 +1850,286 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1B: Upload MCP Package into Isolated User Profile (Linux)     */}
+      {/* ================================================================= */}
+      {activeSubTab === "packages" && (
+        <div className="space-y-4">
+          {/* Drag-and-Drop Package Uploader */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handleUploadPackageFile(f);
+            }}
+            className={`ds-card rounded-2xl border-2 border-dashed p-8 text-center transition ${
+              dragOver
+                ? "border-[#4D6BFE] bg-[#EEF2FF]/60"
+                : "border-slate-300 bg-white hover:border-[#4D6BFE]/60"
+            }`}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EEF2FF] text-[#4D6BFE]">
+              <Upload className="h-6 w-6" />
+            </div>
+            <h3 className="mt-3 text-base font-semibold text-slate-900">
+              上传您的 MCP 服务包到独立 Profile 沙箱
+            </h3>
+            <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-slate-500">
+              支持 <code className="rounded bg-slate-100 px-1 font-mono">.zip</code>、
+              <code className="rounded bg-slate-100 px-1 font-mono">.tar.gz / .tgz</code> 压缩包（含 Node.js / Python MCP 项目）或单文件{" "}
+              <code className="rounded bg-slate-100 px-1 font-mono">.js / .mjs / .py</code> 脚本（最大 50 MB）。
+              文件将严格隔离解压至 <code className="rounded bg-slate-100 px-1 font-mono">data/profiles/{user.id}/packages/</code>，
+              自动拦截路径穿越与符号链接，并在 Linux 服务器上运行于独立沙箱环境。
+            </p>
+            <div className="mt-4 flex justify-center">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#4D6BFE] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]">
+                <Upload className="h-4 w-4" />
+                {uploadingPkg ? "正在上传并安全解压…" : "选择文件上传（或拖拽到此处）"}
+                <input
+                  type="file"
+                  disabled={uploadingPkg}
+                  accept=".zip,.tgz,.tar.gz,.tar,.js,.mjs,.cjs,.py"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadPackageFile(f);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Inline Mount Configuration Drawer for Selected Package */}
+          {mountingPkg && (
+            <form
+              onSubmit={(e) => void handleConfirmMountPackage(e)}
+              className="ds-card space-y-4 rounded-2xl border-2 border-[#4D6BFE] bg-[#EEF2FF]/25 p-5"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    挂载 Profile 包：{mountingPkg.originalFileName}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    包 ID：<span className="font-mono">{mountingPkg.id}</span> · 沙箱根目录自动绑定，无需填写宿主机绝对路径
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMountingPkg(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">服务名称 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={mountForm.name}
+                    onChange={(e) => setMountForm({ ...mountForm, name: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">工具前缀 slug</label>
+                  <input
+                    type="text"
+                    value={mountForm.slug}
+                    onChange={(e) => setMountForm({ ...mountForm, slug: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">归属分类</label>
+                  <select
+                    value={mountForm.domain}
+                    onChange={(e) => setMountForm({ ...mountForm, domain: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  >
+                    {DOMAIN_OPTIONS.map((d) => (
+                      <option key={d.value} value={d.value}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">启动命令 command *</label>
+                  <input
+                    type="text"
+                    required
+                    value={mountForm.command}
+                    onChange={(e) => setMountForm({ ...mountForm, command: e.target.value })}
+                    placeholder="node / python3"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    入口参数 args（相对包根目录，每行一个）
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={mountForm.argsText}
+                    onChange={(e) => setMountForm({ ...mountForm, argsText: e.target.value })}
+                    placeholder="dist/index.js"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  可选环境变量（每行 KEY=VALUE，敏感键自动 AES-256-GCM 加密）
+                </label>
+                <textarea
+                  rows={2}
+                  value={mountForm.envText}
+                  onChange={(e) => setMountForm({ ...mountForm, envText: e.target.value })}
+                  placeholder={"API_TOKEN=xxx\nLOG_LEVEL=info"}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMountingPkg(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyId !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {busyId === `mount:${mountingPkg.id}` ? "挂载并同步工具中…" : "确认挂载并同步工具"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Uploaded Packages List inside Current User's Profile */}
+          <div className="ds-card rounded-2xl p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                我的 Profile 已上传 MCP 包（仅当前账号隔离可见）
+              </h3>
+              <span className="font-mono text-xs text-slate-400">
+                共 {profile?.packages.length ?? 0} 个包
+              </span>
+            </div>
+
+            {!profile || profile.packages.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-10 text-center text-xs text-slate-400">
+                暂无已上传的 MCP 包，请通过上方上传区拖入您的 .zip / .tar.gz / .js / .py MCP 项目。
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {profile.packages.map((pkg) => (
+                  <div
+                    key={pkg.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Package className="h-4 w-4 text-[#4D6BFE]" />
+                          <span className="font-semibold text-slate-900">{pkg.originalFileName}</span>
+                          <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 ring-1 ring-slate-200">
+                            {pkg.id}
+                          </span>
+                          <span className="rounded-full bg-[#EEF2FF] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#4D6BFE]">
+                            {pkg.runtime}
+                          </span>
+                          {pkg.needsDependencyInstall ? (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                              需安装依赖
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                              {pkg.installStatus === "installed" ? "依赖已安装" : "开箱即用"}
+                            </span>
+                          )}
+                          {pkg.mountedServerIds.length > 0 && (
+                            <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700">
+                              已挂载 {pkg.mountedServerIds.length} 个服务
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-500">
+                          <span>
+                            入口：{pkg.suggestedCommand} {pkg.suggestedArgs.join(" ") || "(待配置)"}
+                          </span>
+                          <span>体积：{(pkg.sizeBytes / 1024).toFixed(1)} KB</span>
+                          <span>文件数：{pkg.fileCount}</span>
+                          <span>上传：{new Date(pkg.createdAt).toLocaleString()}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(pkg.hasPackageJson || pkg.hasRequirementsTxt) && (
+                          <button
+                            onClick={() => void handleInstallPackageDeps(pkg)}
+                            disabled={busyId !== null}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <Wrench className="h-3.5 w-3.5" />
+                            {busyId === `install:${pkg.id}` ? "安装中…" : "沙箱安装依赖"}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            setMountingPkg(pkg);
+                            setMountForm({
+                              name: pkg.suggestedName,
+                              slug: pkg.suggestedSlug,
+                              command: pkg.suggestedCommand,
+                              argsText: pkg.suggestedArgs.join("\n"),
+                              domain: "dev",
+                              envText: ""
+                            });
+                          }}
+                          disabled={busyId !== null}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          挂载到 Profile
+                        </button>
+                        <button
+                          onClick={() => void handleDeletePackage(pkg)}
+                          disabled={busyId !== null}
+                          title="删除包"
+                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1949,11 +2558,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   {/* Transport Specific Fields */}
                   {form.transport === "stdio" ? (
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                      {/* Quick Local Directory Auto-Detect */}
-                      {!editingServer && (
+                      {/* Quick Local Directory Auto-Detect (Admin only; standard users upload packages to Profile) */}
+                      {!editingServer && user.role === "admin" ? (
                         <div className="rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/60 p-3">
                           <label className="mb-1.5 block text-[11px] font-medium text-slate-700">
-                            快速托管本地 MCP 文件夹（自动读取 mcp-config.example.json / start-*-mcp.cmd / package.json）
+                            管理员本地 MCP 文件夹快速识别（自动读取 mcp.json / start-*-mcp.cmd / package.json）
                           </label>
                           <div className="flex gap-2">
                             <input
@@ -1974,7 +2583,23 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             </button>
                           </div>
                         </div>
-                      )}
+                      ) : !editingServer ? (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/60 px-3 py-2.5 text-[11px] text-slate-700">
+                          <span>
+                            在 Linux 云端托管自有 stdio MCP，请先上传压缩包或脚本到您的独立 Profile 沙箱，再一键挂载。
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalOpen(false);
+                              setActiveSubTab("packages");
+                            }}
+                            className="shrink-0 rounded-lg bg-[#4D6BFE] px-2.5 py-1 font-semibold text-white hover:bg-[#3B57E8]"
+                          >
+                            去上传包
+                          </button>
+                        </div>
+                      ) : null}
 
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="sm:col-span-1">

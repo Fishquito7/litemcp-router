@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Coins,
+  Crown,
   KeyRound,
   PlusCircle,
   RefreshCw,
@@ -20,6 +21,8 @@ import type {
   AdminCustomServerItem,
   AdminOverviewResponse,
   AdminUserItem,
+  SubscriptionPlanId,
+  SubscriptionStatus,
   UsageRecord
 } from "../types";
 
@@ -42,6 +45,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
   const [topupTarget, setTopupTarget] = useState<AdminUserItem | null>(null);
   const [topupAmount, setTopupAmount] = useState("50");
   const [topupMemo, setTopupMemo] = useState("管理员增配团队测试额度");
+  const [planTarget, setPlanTarget] = useState<AdminUserItem | null>(null);
+  const [planForm, setPlanForm] = useState<{
+    planId: SubscriptionPlanId;
+    status: SubscriptionStatus;
+    days: string;
+    memo: string;
+  }>({ planId: "pro", status: "active", days: "30", memo: "管理员调整订阅套餐" });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -87,6 +97,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
         `已为队员 ${topupTarget.username} ${deltaYuan > 0 ? "充值" : "扣减"} ¥${Math.abs(deltaYuan).toFixed(2)}`
       );
       setTopupTarget(null);
+      await loadAll();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handlePlanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!planTarget) return;
+    try {
+      await apiFetch(`/api/admin/users/${encodeURIComponent(planTarget.id)}/subscription`, {
+        method: "POST",
+        body: JSON.stringify({
+          planId: planForm.planId,
+          status: planForm.status,
+          days: Number(planForm.days) || 30,
+          memo: planForm.memo
+        })
+      });
+      setMessage(
+        `已更新队员 ${planTarget.username} 订阅套餐为 ${
+          planForm.planId === "pro" ? "专业版 (¥16.6/月)" : "基础版 (¥7.9/月)"
+        } (${planForm.status === "active" ? "生效中" : "已过期"})`
+      );
+      setPlanTarget(null);
       await loadAll();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
@@ -268,12 +303,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
             <thead>
               <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-500">
                 <th className="px-5 py-3 font-medium">队员 / 角色</th>
+                <th className="px-3 py-3 font-medium">订阅套餐</th>
                 <th className="px-3 py-3 font-medium text-right">活跃 Key</th>
-                <th className="px-3 py-3 font-medium text-right">托管 MCP</th>
+                <th className="px-3 py-3 font-medium text-right">托管 / 工具</th>
                 <th className="px-3 py-3 font-medium text-right">总调用</th>
-                <th className="px-3 py-3 font-medium text-right">计费 Tokens</th>
-                <th className="px-3 py-3 font-medium text-right">累计消费</th>
-                <th className="px-3 py-3 font-medium text-right">可用余额</th>
+                <th className="px-3 py-3 font-medium text-right">钱包余额</th>
                 <th className="px-3 py-3 font-medium">最近活跃</th>
                 <th className="px-3 py-3 font-medium">状态</th>
                 <th className="px-5 py-3 font-medium text-right">管理员操作</th>
@@ -295,23 +329,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
                       {u.displayName} · {u.email}
                     </div>
                   </td>
+                  <td className="px-3 py-3">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          u.subscription?.planId === "pro"
+                            ? "bg-[#EEF2FF] text-[#4D6BFE]"
+                            : "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {u.subscription?.planId === "pro" ? "专业版 ¥16.6" : "基础版 ¥7.9"}
+                      </span>
+                      {u.subscription?.status === "expired" && (
+                        <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] text-rose-600">
+                          已过期
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      至 {u.subscription?.currentPeriodEnd ? new Date(u.subscription.currentPeriodEnd).toLocaleDateString() : "—"}
+                    </div>
+                  </td>
                   <td className="px-3 py-3 text-right font-mono text-slate-600">
                     {u.activeKeyCount}/{u.totalKeyCount}
                   </td>
                   <td className="px-3 py-3 text-right font-mono text-slate-600">
-                    {u.customServerCount ?? 0}
+                    {u.customServerCount ?? 0} 服 · {u.mountedToolCount ?? 0} 工具
                   </td>
                   <td className="px-3 py-3 text-right font-mono font-semibold text-slate-800">
                     {u.totalRequests.toLocaleString()}
                   </td>
-                  <td className="px-3 py-3 text-right font-mono text-slate-600">
-                    {u.totalBilledTokens.toLocaleString()}
-                  </td>
-                  <td className="px-3 py-3 text-right font-mono text-slate-700">
-                    ¥{u.totalSpentYuan.toFixed(4)}
-                  </td>
                   <td className="px-3 py-3 text-right font-mono font-semibold text-emerald-700">
-                    ¥{u.balanceYuan.toFixed(4)}
+                    ¥{u.balanceYuan.toFixed(2)}
                   </td>
                   <td className="px-3 py-3 text-slate-500">
                     {u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleString() : "—"}
@@ -329,6 +378,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
                   </td>
                   <td className="px-5 py-3 text-right">
                     <div className="inline-flex items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          setPlanTarget(u);
+                          setPlanForm({
+                            planId: u.subscription?.planId ?? "starter",
+                            status: u.subscription?.status ?? "active",
+                            days: "30",
+                            memo: "管理员配置套餐"
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-100"
+                      >
+                        <Crown className="h-3 w-3" />
+                        套餐
+                      </button>
                       <button
                         onClick={() => {
                           setTopupTarget(u);
@@ -575,6 +639,99 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
           </table>
         </div>
       </div>
+
+      {/* Admin Subscription Plan Modal */}
+      {planTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
+          <div className="ds-card relative w-full max-w-md rounded-2xl p-6 shadow-xl">
+            <button
+              onClick={() => setPlanTarget(null)}
+              className="absolute right-4 top-4 rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <h3 className="text-base font-semibold text-slate-900">
+              调整队员订阅套餐：{planTarget.username}
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              当前已挂载 {planTarget.mountedToolCount ?? 0} 个工具 · 基础版(≤50工具 ¥7.9/月) / 专业版(&gt;50工具 ¥16.6/月)
+            </p>
+            <form onSubmit={(e) => void handlePlanSubmit(e)} className="mt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: "starter", label: "基础版 · ¥7.9/月 (≤50)" },
+                    { id: "pro", label: "专业版 · ¥16.6/月 (>50)" }
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    type="button"
+                    key={opt.id}
+                    onClick={() => setPlanForm({ ...planForm, planId: opt.id })}
+                    className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                      planForm.planId === opt.id
+                        ? "border-[#4D6BFE] bg-[#EEF2FF] text-[#4D6BFE]"
+                        : "border-slate-200 bg-white text-slate-600"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">订阅状态</label>
+                  <select
+                    value={planForm.status}
+                    onChange={(e) =>
+                      setPlanForm({ ...planForm, status: e.target.value as SubscriptionStatus })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  >
+                    <option value="active">生效中 (Active)</option>
+                    <option value="expired">已过期 (Expired)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">有效期（天）</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={planForm.days}
+                    onChange={(e) => setPlanForm({ ...planForm, days: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">备注</label>
+                <input
+                  type="text"
+                  value={planForm.memo}
+                  onChange={(e) => setPlanForm({ ...planForm, memo: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPlanTarget(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8]"
+                >
+                  保存套餐配置
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Admin Balance Adjustment Modal */}
       {topupTarget && (

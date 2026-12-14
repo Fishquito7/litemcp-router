@@ -15,6 +15,7 @@ import {
   TokenLedger
 } from "../optimizer/tokenLedger.js";
 import { SouthboundProcessPool } from "../pool/processPool.js";
+import { ProfileManager } from "../profile/profileManager.js";
 import type { EmbedderInitOptions } from "../router/embedder.js";
 import { HybridSemanticRouter } from "../router/hybridRouter.js";
 import type { GatewayMode, OpcDomain, RouterConfig } from "../types.js";
@@ -100,6 +101,7 @@ export interface McpSessionState {
 export class GatewayRuntime {
   readonly config: RouterConfig;
   readonly store: PlatformStore;
+  readonly profiles: ProfileManager;
   readonly oauth: OAuthManager;
   readonly pool: SouthboundProcessPool;
   readonly distiller: SchemaDistiller;
@@ -110,11 +112,19 @@ export class GatewayRuntime {
   private readonly sessions = new Map<string, McpSessionState>();
   private initialized = false;
 
-  constructor(config: RouterConfig, options?: { storePath?: string; store?: PlatformStore }) {
+  constructor(
+    config: RouterConfig,
+    options?: { storePath?: string; profilesRoot?: string; store?: PlatformStore }
+  ) {
     this.config = config;
     this.store = options?.store ?? new PlatformStore({ storePath: options?.storePath });
+    this.profiles = new ProfileManager({ profilesRoot: options?.profilesRoot });
     this.oauth = new OAuthManager();
-    this.pool = new SouthboundProcessPool(config, { store: this.store, oauth: this.oauth });
+    this.pool = new SouthboundProcessPool(config, {
+      store: this.store,
+      oauth: this.oauth,
+      profileManager: this.profiles
+    });
     this.distiller = new SchemaDistiller();
     this.validator = new ArgValidator(this.distiller);
     this.pruner = new PayloadPruner({
@@ -164,8 +174,8 @@ export class GatewayRuntime {
     const user = this.store.getUserById(authContext.userId);
     if (!user) return "Account not found.";
     if (user.status !== "active") return "Account has been suspended by administrator.";
-    if (user.balanceYuan <= 0) {
-      return "Insufficient account balance (¥0.00). Please contact administrator to top up.";
+    if (!this.store.isUserSubscriptionActive(authContext.userId)) {
+      return "Subscription expired. Please renew Starter (¥7.9/mo, ≤50 tools) or Pro (¥16.6/mo, >50 tools).";
     }
     return null;
   }

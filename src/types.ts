@@ -9,6 +9,91 @@ export type OpcDomain =
 
 export type GatewayMode = "proxy";
 
+export type RouteScope = "all" | "custom" | "builtin";
+
+export type SubscriptionPlanId = "starter" | "pro";
+export type SubscriptionStatus = "active" | "expired";
+
+export interface SubscriptionPlanSpec {
+  id: SubscriptionPlanId;
+  name: string;
+  badge: string;
+  monthlyPriceYuan: number;
+  maxMountedTools: number | null; // 50 for starter, null (unlimited) for pro
+  storageQuotaMb: number;
+  description: string;
+  features: string[];
+}
+
+export interface UserSubscription {
+  planId: SubscriptionPlanId;
+  status: SubscriptionStatus;
+  monthlyPriceYuan: number;
+  maxMountedTools: number | null;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  autoRenew: boolean;
+  updatedAt: string;
+}
+
+export interface ProfileSettings {
+  includeBuiltinTools: boolean;
+}
+
+export type ProfilePackageFormat = "zip" | "tar.gz" | "script";
+export type ProfilePackageRuntime = "node" | "python" | "shell" | "unknown";
+export type ProfilePackageInstallStatus = "not_needed" | "pending" | "installing" | "installed" | "failed";
+
+export interface ProfilePackageRecord {
+  id: string;
+  ownerUserId: string;
+  originalFileName: string;
+  format: ProfilePackageFormat;
+  sizeBytes: number;
+  fileCount: number;
+  runtime: ProfilePackageRuntime;
+  projectSubdir: string; // relative subdir inside package dir ("" or top wrapper folder)
+  suggestedName: string;
+  suggestedSlug: string;
+  suggestedCommand: string;
+  suggestedArgs: string[];
+  entryRelativePath: string | null;
+  hasPackageJson: boolean;
+  hasNodeModules: boolean;
+  hasRequirementsTxt: boolean;
+  needsDependencyInstall: boolean;
+  installStatus: ProfilePackageInstallStatus;
+  installLog?: string;
+  detectedFrom: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicProfilePackage extends ProfilePackageRecord {
+  mountedServerIds: string[];
+}
+
+export interface UserProfileSummary {
+  profileId: string;
+  platform: string;
+  isolationLevel: "linux_bwrap_namespace" | "profile_workspace_sandbox";
+  linuxBwrapAvailable: boolean;
+  linuxBwrapEnabled: boolean;
+  settings: ProfileSettings;
+  storage: {
+    usedBytes: number;
+    quotaBytes: number;
+    packageCount: number;
+  };
+  toolQuota: {
+    mountedToolsCount: number;
+    maxMountedTools: number | null;
+    planId: SubscriptionPlanId;
+    overLimit: boolean;
+  };
+  packages: PublicProfilePackage[];
+}
+
 export type EmbedBackend = "local-onnx-q8" | "hf-onnx-q8" | "fallback-hash";
 
 export type ServerRuntimeState = "dormant" | "spawning" | "ready" | "error";
@@ -102,6 +187,9 @@ export interface CustomMcpServerRecord {
   cwd?: string;
   env?: Record<string, string>;
   idleTtlMs: number;
+  // Profile uploaded package binding (portable across Linux hosts)
+  packageId?: string;
+  profileRelativeCwd?: string;
   // http options
   url?: string;
   httpProtocol?: CustomHttpProtocol;
@@ -156,6 +244,8 @@ export interface PublicCustomMcpServer {
   cwd?: string;
   env?: Record<string, string>;
   idleTtlMs: number;
+  packageId?: string;
+  profileRelativeCwd?: string;
   url?: string;
   httpProtocol?: CustomHttpProtocol;
   headers?: Record<string, string>;
@@ -281,6 +371,7 @@ export interface RouteCandidate {
   domainZh: string;
   description: string;
   summaryZh: string;
+  isCustom?: boolean;
   bm25Score: number;
   bm25Rank: number | null;
   vectorScore: number;
@@ -297,6 +388,7 @@ export interface RouteCandidate {
 export interface RouteTraceResult {
   queries: string[];
   domain?: OpcDomain;
+  scope?: RouteScope;
   lastToolId?: string;
   embedBackend: EmbedBackend;
   embedModel?: string;
