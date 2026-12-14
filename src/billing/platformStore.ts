@@ -6,6 +6,7 @@ import type {
   ConfiguredCachedTool,
   CustomMcpServerRecord,
   CustomServerAuthConfig,
+  CustomServerOAuthConfig,
   CustomServerTransport,
   OAuthConnectionStatus,
   OpcDomain,
@@ -1048,6 +1049,8 @@ export class PlatformStore {
         grantType: auth.oauth.grantType,
         authorizationUrl: auth.oauth.authorizationUrl,
         tokenUrl: auth.oauth.tokenUrl,
+        registrationUrl: auth.oauth.registrationUrl,
+        resource: auth.oauth.resource,
         clientId: auth.oauth.clientId,
         clientSecret: encryptSecret(auth.oauth.clientSecret, key),
         scope: auth.oauth.scope,
@@ -1116,9 +1119,10 @@ export class PlatformStore {
     if (dec.auth.oauth) {
       const oa = dec.auth.oauth;
       let status: OAuthConnectionStatus = "unconfigured";
-      const configured = Boolean(
-        oa.tokenUrl && oa.clientId && (oa.grantType === "client_credentials" ? oa.clientSecret : oa.authorizationUrl)
-      );
+      const configured =
+        oa.grantType === "client_credentials"
+          ? Boolean(oa.tokenUrl && oa.clientId && oa.clientSecret)
+          : Boolean(dec.url || (oa.authorizationUrl && oa.tokenUrl && oa.clientId));
       if (configured) {
         if (oa.accessToken) {
           const expMs = oa.expiresAt ? Date.parse(oa.expiresAt) : null;
@@ -1131,6 +1135,8 @@ export class PlatformStore {
         grantType: oa.grantType,
         authorizationUrl: oa.authorizationUrl,
         tokenUrl: oa.tokenUrl,
+        registrationUrl: oa.registrationUrl,
+        resource: oa.resource,
         clientId: oa.clientId,
         hasClientSecret: Boolean(oa.clientSecret),
         scope: oa.scope,
@@ -1254,6 +1260,8 @@ export class PlatformStore {
         grantType,
         authorizationUrl: authorizationUrl || undefined,
         tokenUrl: tokenUrl || undefined,
+        registrationUrl: inOa?.registrationUrl?.trim() || prevOa?.registrationUrl || undefined,
+        resource: inOa?.resource?.trim() || prevOa?.resource || undefined,
         clientId: clientId || undefined,
         clientSecret,
         scope: inOa?.scope !== undefined ? inOa.scope.trim() || undefined : prevOa?.scope,
@@ -1558,6 +1566,33 @@ export class PlatformStore {
       target.lastSyncAt = result.lastSyncAt;
     }
     target.lastError = result.lastError;
+    target.updatedAt = new Date().toISOString();
+    this.persistDb();
+    return this.decryptServerRecord(target);
+  }
+
+  updateCustomServerOAuthConfig(
+    serverId: string,
+    ownerUserId: string,
+    patch: Partial<CustomServerOAuthConfig>
+  ): CustomMcpServerRecord | null {
+    const target = this.db.customServers.find((s) => s.id === serverId && s.ownerUserId === ownerUserId);
+    if (!target) return null;
+    if (target.auth.type !== "oauth" || !target.auth.oauth) {
+      target.auth = { type: "oauth", oauth: { grantType: "authorization_code" } };
+    }
+    const key = this.getCredentialKey();
+    const oa = target.auth.oauth!;
+    if (patch.grantType !== undefined) oa.grantType = patch.grantType;
+    if (patch.authorizationUrl !== undefined) oa.authorizationUrl = patch.authorizationUrl;
+    if (patch.tokenUrl !== undefined) oa.tokenUrl = patch.tokenUrl;
+    if (patch.registrationUrl !== undefined) oa.registrationUrl = patch.registrationUrl;
+    if (patch.resource !== undefined) oa.resource = patch.resource;
+    if (patch.clientId !== undefined) oa.clientId = patch.clientId;
+    if (patch.clientSecret !== undefined) oa.clientSecret = encryptSecret(patch.clientSecret, key);
+    if (patch.scope !== undefined) oa.scope = patch.scope;
+    if (patch.audience !== undefined) oa.audience = patch.audience;
+    if (patch.redirectUri !== undefined) oa.redirectUri = patch.redirectUri;
     target.updatedAt = new Date().toISOString();
     this.persistDb();
     return this.decryptServerRecord(target);

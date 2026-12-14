@@ -200,6 +200,30 @@ function rowsToRecord(rows: KvRow[]): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function openOAuthLoadingPopup(): Window | null {
+  if (typeof window === "undefined") return null;
+  const popup = window.open("about:blank", "litemcp_oauth_popup", "width=580,height=720");
+  if (popup) {
+    try {
+      popup.document.write(
+        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>正在连接 OAuth 认证…</title></head>
+<body style="font-family:system-ui,sans-serif;background:#f7f8fa;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+<div style="text-align:center;padding:24px">
+<div style="width:36px;height:36px;border:3px solid #e2e8f0;border-top-color:#4d6bfe;border-radius:50%;margin:0 auto 14px;animation:spin .8s linear infinite"></div>
+<div style="font-size:15px;font-weight:600">正在拉起 OAuth 认证页面…</div>
+<div style="font-size:12px;color:#64748b;margin-top:6px">正在探测 MCP 服务端 OAuth 元数据并完成客户端握手</div>
+</div>
+<style>@keyframes spin{to{transform:rotate(360deg)}}</style>
+</body></html>`
+      );
+      popup.document.close();
+    } catch {
+      // ignore cross-origin write restrictions
+    }
+  }
+  return popup;
+}
+
 export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   packs,
   onRefresh,
@@ -209,9 +233,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const [customServers, setCustomServers] = useState<PublicCustomMcpServer[]>([]);
   const [loadingCustom, setLoadingCustom] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ type: "info" | "error" | "success"; text: string } | null>(
-    null
-  );
+  const [notice, setNotice] = useState<{
+    type: "info" | "error" | "success";
+    text: string;
+    actionUrl?: string;
+    actionLabel?: string;
+    upgradeOAuthServer?: PublicCustomMcpServer;
+  } | null>(null);
 
   // Built-in catalog filter & expansion
   const [builtinSearch, setBuiltinSearch] = useState("");
@@ -235,6 +263,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const [discovering, setDiscovering] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedCallback, setCopiedCallback] = useState(false);
+  const [showOAuthAdvanced, setShowOAuthAdvanced] = useState(false);
 
   const callbackUrl =
     typeof window !== "undefined" ? `${window.location.origin}/api/oauth/callback` : "/api/oauth/callback";
@@ -278,6 +307,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     setEditingServer(null);
     setFormError(null);
     setModalTab("form");
+    setShowOAuthAdvanced(false);
     if (preset === "echo_demo") {
       setForm({
         ...createEmptyForm("stdio"),
@@ -303,6 +333,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     setFormError(null);
     setModalTab("form");
     setForm(formFromExisting(srv));
+    setShowOAuthAdvanced(
+      srv.auth.type === "oauth" &&
+        (srv.auth.oauth?.grantType === "client_credentials" ||
+          Boolean(srv.auth.oauth?.authorizationUrl || srv.auth.oauth?.clientId))
+    );
     setModalOpen(true);
   };
 
@@ -404,10 +439,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     }
   };
 
-  const handleSaveServer = async (e: React.FormEvent) => {
+  const handleSaveServer = async (e: React.FormEvent, launchOAuthAfterEdit = false) => {
     e.preventDefault();
     setFormError(null);
     setSaving(true);
+
+    const willLaunchInteractiveOAuth =
+      form.authType === "oauth" &&
+      form.oauthGrantType === "authorization_code" &&
+      (!editingServer || launchOAuthAfterEdit);
+
+    // Open popup synchronously inside click gesture so browsers NEVER block the OAuth redirect window
+    const authPopup = willLaunchInteractiveOAuth ? openOAuthLoadingPopup() : null;
+
     try {
       const authPayload =
         form.authType === "none"
@@ -457,43 +501,113 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       }
 
       if (editingServer) {
-        await apiFetch(`/api/servers/${encodeURIComponent(editingServer.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload)
-        });
-        setNotice({
-          type: "success",
-          text: `已更新托管服务「${form.name.trim()}」，点击「同步工具」可重新拉取最新工具列表。`
-        });
+        const patchRes = await apiFetch<{ ok: boolean; server: PublicCustomMcpServer }>(
+          `/api/servers/${encodeURIComponent(editingServer.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(payload)
+          }
+        );
+
+        if (willLaunchInteractiveOAuth) {
+          try {
+            const startRes = await apiFetch<{
+              ok: boolean;
+              authorizeUrl?: string;
+              dynamicallyRegistered?: boolean;
+            }>(`/api/servers/${encodeURIComponent(editingServer.id)}/oauth/start`, {
+              method: "POST"
+            });
+            if (startRes.authorizeUrl) {
+              if (authPopup && !authPopup.closed) {
+                authPopup.location.href = startRes.authorizeUrl;
+              }
+              setNotice({
+                type: "info",
+                text: `已为「${patchRes.server.name}」拉起 OAuth 认证页面${
+                  startRes.dynamicallyRegistered ? "（已自动完成动态注册 DCR）" : ""
+                }，在弹出窗口完成登录后将自动绑定并同步工具。`,
+                actionUrl: startRes.authorizeUrl,
+                actionLabel: "打开认证页"
+              });
+            }
+          } catch (oauthErr) {
+            authPopup?.close();
+            setShowOAuthAdvanced(true);
+            setFormError(oauthErr instanceof Error ? oauthErr.message : String(oauthErr));
+            await loadCustomServers();
+            return;
+          }
+        } else {
+          setNotice({
+            type: "success",
+            text: `已更新托管服务「${form.name.trim()}」，点击「同步工具」可重新拉取最新工具列表。`
+          });
+        }
       } else {
         payload.autoSync = form.autoSync;
+        payload.autoAuthorize = willLaunchInteractiveOAuth;
         const res = await apiFetch<{
           ok: boolean;
           server: PublicCustomMcpServer;
           syncOk: boolean;
           syncError: string | null;
+          oauthAuthorizeUrl?: string | null;
+          oauthAutoRegistered?: boolean;
+          oauthError?: string | null;
+          oauthErrorCode?: string | null;
+          oauthDetected?: boolean;
         }>("/api/servers", {
           method: "POST",
           body: JSON.stringify(payload)
         });
-        if (res.syncOk) {
+
+        if (res.oauthAuthorizeUrl) {
+          if (authPopup && !authPopup.closed) {
+            authPopup.location.href = res.oauthAuthorizeUrl;
+          }
+          setNotice({
+            type: "info",
+            text: `已自动发现 OAuth 端点${
+              res.oauthAutoRegistered ? "并完成客户端动态注册" : ""
+            }，正在拉起「${res.server.name}」认证窗口！完成登录后将自动同步工具。`,
+            actionUrl: res.oauthAuthorizeUrl,
+            actionLabel: "如果没有自动弹出，点此打开认证页"
+          });
+        } else if (res.oauthError) {
+          authPopup?.close();
+          // Keep modal open in edit mode with discovered URLs pre-populated so user can immediately fill Client ID
+          setEditingServer(res.server);
+          setForm(formFromExisting(res.server));
+          setShowOAuthAdvanced(true);
+          setFormError(res.oauthError);
+          await loadCustomServers();
+          onRefresh();
+          return;
+        } else if (res.syncOk) {
+          authPopup?.close();
           setNotice({
             type: "success",
             text: `已添加并同步「${res.server.name}」，发现 ${res.server.toolCount} 个私有工具并热写入语义路由索引！`
           });
+        } else if (res.oauthDetected) {
+          authPopup?.close();
+          setNotice({
+            type: "info",
+            text: `服务「${res.server.name}」已保存，且探测到该 MCP 端点需要 OAuth 2.1 登录认证！`,
+            upgradeOAuthServer: res.server
+          });
         } else if (res.syncError) {
+          authPopup?.close();
           setNotice({
             type: "error",
             text: `服务「${res.server.name}」已保存，但首次连接同步失败：${res.syncError}`
           });
         } else {
+          authPopup?.close();
           setNotice({
             type: "info",
-            text: `服务「${res.server.name}」已保存。${
-              res.server.auth.type === "oauth" && res.server.auth.oauth?.grantType === "authorization_code"
-                ? "请点击卡片上的「OAuth 授权」完成登录绑定。"
-                : "点击「同步工具」即可拉取并索引工具。"
-            }`
+            text: `服务「${res.server.name}」已保存，点击「同步工具」即可拉取并索引工具。`
           });
         }
       }
@@ -502,6 +616,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       await loadCustomServers();
       onRefresh();
     } catch (err) {
+      authPopup?.close();
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
@@ -539,42 +654,51 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const handleOAuthStart = async (srv: PublicCustomMcpServer) => {
     setBusyId(`oauth:${srv.id}`);
     setNotice(null);
+    const isInteractive = srv.auth.oauth?.grantType !== "client_credentials";
+    const authPopup = isInteractive ? openOAuthLoadingPopup() : null;
     try {
       const res = await apiFetch<{
         ok: boolean;
         mode: "client_credentials" | "authorization_code";
         authorizeUrl?: string;
+        dynamicallyRegistered?: boolean;
       }>(`/api/servers/${encodeURIComponent(srv.id)}/oauth/start`, { method: "POST" });
 
       if (res.mode === "client_credentials") {
+        authPopup?.close();
         setNotice({
           type: "success",
           text: `已通过 Client Credentials 获取「${srv.name}」的 OAuth 访问令牌，现在可以点击「同步工具」。`
         });
         await loadCustomServers();
       } else if (res.authorizeUrl) {
-        const popup = window.open(
-          res.authorizeUrl,
-          "litemcp_oauth_popup",
-          "width=560,height=720,noopener=no"
-        );
-        if (!popup) {
-          setNotice({
-            type: "info",
-            text: `浏览器拦截了弹窗，请手动在新标签页打开授权地址：${res.authorizeUrl}`
-          });
-        } else {
-          setNotice({
-            type: "info",
-            text: `已打开「${srv.name}」OAuth 授权窗口，完成确认后将自动回传令牌并同步工具。`
-          });
+        if (authPopup && !authPopup.closed) {
+          authPopup.location.href = res.authorizeUrl;
         }
+        setNotice({
+          type: "info",
+          text: `已打开「${srv.name}」OAuth 认证窗口${
+            res.dynamicallyRegistered ? "（已自动完成客户端注册）" : ""
+          }，完成确认后将自动绑定令牌并同步工具。`,
+          actionUrl: res.authorizeUrl,
+          actionLabel: "打开认证页"
+        });
+        await loadCustomServers();
       }
     } catch (err) {
+      authPopup?.close();
+      const msg = err instanceof Error ? err.message : String(err);
       setNotice({
         type: "error",
-        text: `OAuth 授权发起失败：${err instanceof Error ? err.message : String(err)}`
+        text: `OAuth 认证发起失败：${msg}`
       });
+      await loadCustomServers();
+      // If provider doesn't support DCR, open the edit modal directly on the OAuth advanced fields
+      if (msg.includes("Client ID") || msg.includes("高级设置")) {
+        openEditModal(srv);
+        setShowOAuthAdvanced(true);
+        setFormError(msg);
+      }
     } finally {
       setBusyId(null);
     }
@@ -885,7 +1009,29 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             ) : (
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
             )}
-            <span className="leading-relaxed">{notice.text}</span>
+            <div className="flex flex-wrap items-center gap-2.5 leading-relaxed">
+              <span>{notice.text}</span>
+              {notice.actionUrl && (
+                <a
+                  href={notice.actionUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3B57E8]"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  {notice.actionLabel || "前往 OAuth 认证"}
+                </a>
+              )}
+              {notice.upgradeOAuthServer && (
+                <button
+                  onClick={() => void handleOAuthStart(notice.upgradeOAuthServer!)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3B57E8]"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  立即拉起 OAuth 登录认证
+                </button>
+              )}
+            </div>
           </div>
           <button onClick={() => setNotice(null)} className="shrink-0 opacity-60 hover:opacity-100">
             <X className="h-4 w-4" />
@@ -1976,36 +2122,41 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       </div>
                     )}
 
-                    {/* OAuth 2.0 / 2.1 Fields */}
+                    {/* OAuth 2.0 / 2.1 Fields (Zero-Config Auto-Discovery + RFC 7591 DCR by default) */}
                     {form.authType === "oauth" && (
-                      <div className="space-y-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/40 p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="inline-flex rounded-lg bg-white p-0.5 text-xs ring-1 ring-slate-200">
-                            <button
-                              type="button"
-                              onClick={() => setForm({ ...form, oauthGrantType: "authorization_code" })}
-                              className={`rounded-md px-2.5 py-1 font-medium ${
-                                form.oauthGrantType === "authorization_code"
-                                  ? "bg-[#4D6BFE] text-white"
-                                  : "text-slate-600"
-                              }`}
-                            >
-                              Authorization Code + PKCE
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setForm({ ...form, oauthGrantType: "client_credentials" })}
-                              className={`rounded-md px-2.5 py-1 font-medium ${
-                                form.oauthGrantType === "client_credentials"
-                                  ? "bg-[#4D6BFE] text-white"
-                                  : "text-slate-600"
-                              }`}
-                            >
-                              Client Credentials (M2M)
-                            </button>
+                      <div className="space-y-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/45 p-4">
+                        <div className="flex items-start gap-2.5 text-xs text-slate-700">
+                          <ExternalLink className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
+                          <div className="leading-relaxed">
+                            <div className="font-semibold text-slate-900">
+                              一键 OAuth 2.1 认证（输入上方链接即可直接拉起认证页面）
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-600">
+                              无需手动填写 Client ID 或认证地址。点击下方{" "}
+                              <strong className="text-[#4D6BFE]">「保存并拉起 OAuth 认证」</strong>{" "}
+                              后，网关会自动探测服务端的 <code className="rounded bg-white px-1 font-mono">.well-known</code>{" "}
+                              配置、完成动态注册（RFC 7591 DCR）并<strong>立即弹出登录授权窗口</strong>，授权成功后自动同步工具。
+                            </p>
                           </div>
+                        </div>
 
-                          {form.transport === "http" && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#C7D2FE]/70 pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowOAuthAdvanced((v) => !v)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#4D6BFE] hover:underline"
+                          >
+                            {showOAuthAdvanced ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                            {showOAuthAdvanced
+                              ? "收起高级 OAuth 参数"
+                              : "高级设置（服务商不支持自动注册 / 或需 Client Credentials 时展开）"}
+                          </button>
+
+                          {form.transport === "http" && showOAuthAdvanced && (
                             <button
                               type="button"
                               onClick={() => void handleDiscoverOAuth()}
@@ -2013,141 +2164,185 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               className="inline-flex items-center gap-1 rounded-lg border border-[#C7D2FE] bg-white px-2.5 py-1 text-[11px] font-medium text-[#4D6BFE] hover:bg-[#EEF2FF] disabled:opacity-50"
                             >
                               <Sparkles className="h-3 w-3" />
-                              {discovering ? "探测中…" : "自动发现 .well-known"}
+                              {discovering ? "探测中…" : "探测 .well-known"}
                             </button>
                           )}
                         </div>
 
-                        {form.oauthGrantType === "authorization_code" && (
-                          <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">
-                              Authorization URL <span className="text-rose-500">*</span>
-                            </label>
-                            <input
-                              type="url"
-                              required
-                              value={form.oauthAuthorizationUrl}
-                              onChange={(e) =>
-                                setForm({ ...form, oauthAuthorizationUrl: e.target.value })
-                              }
-                              placeholder="https://auth.example.com/oauth/authorize"
-                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
-                            />
-                          </div>
-                        )}
-
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
-                            Token URL <span className="text-rose-500">*</span>
-                          </label>
-                          <input
-                            type="url"
-                            required
-                            value={form.oauthTokenUrl}
-                            onChange={(e) => setForm({ ...form, oauthTokenUrl: e.target.value })}
-                            placeholder="https://auth.example.com/oauth/token"
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
-                          />
-                        </div>
-
-                        <div className="grid gap-2.5 sm:grid-cols-2">
-                          <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">
-                              Client ID <span className="text-rose-500">*</span>
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              value={form.oauthClientId}
-                              onChange={(e) => setForm({ ...form, oauthClientId: e.target.value })}
-                              placeholder="OAuth Client ID"
-                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">
-                              Client Secret{" "}
-                              {form.oauthGrantType === "client_credentials" &&
-                                !editingServer?.auth.oauth?.hasClientSecret && (
-                                  <span className="text-rose-500">*</span>
-                                )}
-                            </label>
-                            <input
-                              type="password"
-                              required={
-                                form.oauthGrantType === "client_credentials" &&
-                                !editingServer?.auth.oauth?.hasClientSecret
-                              }
-                              value={form.oauthClientSecret}
-                              onChange={(e) => setForm({ ...form, oauthClientSecret: e.target.value })}
-                              placeholder={
-                                editingServer?.auth.oauth?.hasClientSecret
-                                  ? "已加密保存，留空保持不变"
-                                  : "PKCE 公共客户端可留空"
-                              }
-                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid gap-2.5 sm:grid-cols-2">
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600">Scope（空格分隔，可选）</label>
-                            <input
-                              type="text"
-                              value={form.oauthScope}
-                              onChange={(e) => setForm({ ...form, oauthScope: e.target.value })}
-                              placeholder="mcp:tools read write"
-                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600">
-                              {form.transport === "stdio" ? "stdio 注入环境变量名" : "Audience（可选）"}
-                            </label>
-                            {form.transport === "stdio" ? (
-                              <input
-                                type="text"
-                                value={form.oauthEnvVar}
-                                onChange={(e) => setForm({ ...form, oauthEnvVar: e.target.value })}
-                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
-                              />
-                            ) : (
-                              <input
-                                type="text"
-                                value={form.oauthAudience}
-                                onChange={(e) => setForm({ ...form, oauthAudience: e.target.value })}
-                                placeholder="可选目标资源标识"
-                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
-                              />
-                            )}
-                          </div>
-                        </div>
-
-                        {form.oauthGrantType === "authorization_code" && (
-                          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-slate-700">
-                                OAuth 回调地址（请配置到上游 OAuth App 的 Redirect URI 白名单）：
-                              </span>
+                        {showOAuthAdvanced && (
+                          <div className="space-y-3 pt-1">
+                            <div className="inline-flex rounded-lg bg-white p-0.5 text-xs ring-1 ring-slate-200">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(callbackUrl);
-                                  setCopiedCallback(true);
-                                  setTimeout(() => setCopiedCallback(false), 1600);
-                                }}
-                                className="inline-flex items-center gap-1 font-medium text-[#4D6BFE] hover:underline"
+                                onClick={() => setForm({ ...form, oauthGrantType: "authorization_code" })}
+                                className={`rounded-md px-2.5 py-1 font-medium ${
+                                  form.oauthGrantType === "authorization_code"
+                                    ? "bg-[#4D6BFE] text-white"
+                                    : "text-slate-600"
+                                }`}
                               >
-                                {copiedCallback ? (
-                                  <Check className="h-3 w-3" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                {copiedCallback ? "已复制" : "复制"}
+                                Authorization Code + PKCE (默认)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setForm({ ...form, oauthGrantType: "client_credentials" })}
+                                className={`rounded-md px-2.5 py-1 font-medium ${
+                                  form.oauthGrantType === "client_credentials"
+                                    ? "bg-[#4D6BFE] text-white"
+                                    : "text-slate-600"
+                                }`}
+                              >
+                                Client Credentials (M2M)
                               </button>
                             </div>
-                            <div className="mt-1 break-all font-mono text-[#4D6BFE]">{callbackUrl}</div>
+
+                            {form.oauthGrantType === "authorization_code" && (
+                              <div>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                  Authorization URL（留空则自动发现）
+                                </label>
+                                <input
+                                  type="url"
+                                  value={form.oauthAuthorizationUrl}
+                                  onChange={(e) =>
+                                    setForm({ ...form, oauthAuthorizationUrl: e.target.value })
+                                  }
+                                  placeholder="留空自动从 MCP 端点探测"
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                />
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Token URL{" "}
+                                {form.oauthGrantType === "client_credentials" ? (
+                                  <span className="text-rose-500">*</span>
+                                ) : (
+                                  "（留空则自动发现）"
+                                )}
+                              </label>
+                              <input
+                                type="url"
+                                required={form.oauthGrantType === "client_credentials"}
+                                value={form.oauthTokenUrl}
+                                onChange={(e) => setForm({ ...form, oauthTokenUrl: e.target.value })}
+                                placeholder={
+                                  form.oauthGrantType === "client_credentials"
+                                    ? "https://auth.example.com/oauth/token"
+                                    : "留空自动从 MCP 端点探测"
+                                }
+                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              <div>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                  Client ID{" "}
+                                  {form.oauthGrantType === "client_credentials" ? (
+                                    <span className="text-rose-500">*</span>
+                                  ) : (
+                                    "（留空则自动 DCR 注册）"
+                                  )}
+                                </label>
+                                <input
+                                  type="text"
+                                  required={form.oauthGrantType === "client_credentials"}
+                                  value={form.oauthClientId}
+                                  onChange={(e) => setForm({ ...form, oauthClientId: e.target.value })}
+                                  placeholder="留空自动动态注册，或手填预申请的 Client ID"
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                  Client Secret{" "}
+                                  {form.oauthGrantType === "client_credentials" &&
+                                    !editingServer?.auth.oauth?.hasClientSecret && (
+                                      <span className="text-rose-500">*</span>
+                                    )}
+                                </label>
+                                <input
+                                  type="password"
+                                  required={
+                                    form.oauthGrantType === "client_credentials" &&
+                                    !editingServer?.auth.oauth?.hasClientSecret
+                                  }
+                                  value={form.oauthClientSecret}
+                                  onChange={(e) => setForm({ ...form, oauthClientSecret: e.target.value })}
+                                  placeholder={
+                                    editingServer?.auth.oauth?.hasClientSecret
+                                      ? "已加密保存，留空保持不变"
+                                      : "PKCE 公共客户端可留空"
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              <div>
+                                <label className="mb-1 block text-[11px] text-slate-600">
+                                  Scope（可选，留空自动选用）
+                                </label>
+                                <input
+                                  type="text"
+                                  value={form.oauthScope}
+                                  onChange={(e) => setForm({ ...form, oauthScope: e.target.value })}
+                                  placeholder="mcp:tools read write"
+                                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-[11px] text-slate-600">
+                                  {form.transport === "stdio" ? "stdio 注入环境变量名" : "Audience（可选）"}
+                                </label>
+                                {form.transport === "stdio" ? (
+                                  <input
+                                    type="text"
+                                    value={form.oauthEnvVar}
+                                    onChange={(e) => setForm({ ...form, oauthEnvVar: e.target.value })}
+                                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                  />
+                                ) : (
+                                  <input
+                                    type="text"
+                                    value={form.oauthAudience}
+                                    onChange={(e) => setForm({ ...form, oauthAudience: e.target.value })}
+                                    placeholder="可选目标资源标识"
+                                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            {form.oauthGrantType === "authorization_code" && (
+                              <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-medium text-slate-700">
+                                    回调地址 Redirect URI（手动注册 OAuth App 时需填入白名单）：
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void navigator.clipboard.writeText(callbackUrl);
+                                      setCopiedCallback(true);
+                                      setTimeout(() => setCopiedCallback(false), 1600);
+                                    }}
+                                    className="inline-flex items-center gap-1 font-medium text-[#4D6BFE] hover:underline"
+                                  >
+                                    {copiedCallback ? (
+                                      <Check className="h-3 w-3" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                    {copiedCallback ? "已复制" : "复制"}
+                                  </button>
+                                </div>
+                                <div className="mt-1 break-all font-mono text-[#4D6BFE]">{callbackUrl}</div>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -2178,7 +2373,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
             {/* Modal Footer */}
             {modalTab === "form" && (
-              <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
@@ -2186,13 +2381,43 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                 >
                   取消
                 </button>
+                {editingServer &&
+                  form.authType === "oauth" &&
+                  form.oauthGrantType === "authorization_code" && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={(ev) => void handleSaveServer(ev, true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      {saving ? "连接中…" : "保存并拉起 OAuth 认证"}
+                    </button>
+                  )}
                 <button
                   type="submit"
                   form="custom-mcp-form"
                   disabled={saving}
-                  className="rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold disabled:opacity-50 ${
+                    editingServer &&
+                    form.authType === "oauth" &&
+                    form.oauthGrantType === "authorization_code"
+                      ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      : "bg-[#4D6BFE] text-white hover:bg-[#3B57E8]"
+                  }`}
                 >
-                  {saving ? "保存并处理中…" : editingServer ? "保存更改" : "确认添加"}
+                  {!editingServer &&
+                    form.authType === "oauth" &&
+                    form.oauthGrantType === "authorization_code" && (
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    )}
+                  {saving
+                    ? "处理中…"
+                    : editingServer
+                      ? "仅保存更改"
+                      : form.authType === "oauth" && form.oauthGrantType === "authorization_code"
+                        ? "保存并拉起 OAuth 认证"
+                        : "确认添加"}
                 </button>
               </div>
             )}

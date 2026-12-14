@@ -64,6 +64,8 @@ export interface CustomServerOAuthConfig {
   grantType: OAuthGrantMode;
   authorizationUrl?: string;
   tokenUrl?: string;
+  registrationUrl?: string;
+  resource?: string;
   clientId?: string;
   clientSecret?: string;
   scope?: string;
@@ -126,6 +128,8 @@ export interface PublicCustomServerAuth {
     grantType: OAuthGrantMode;
     authorizationUrl?: string;
     tokenUrl?: string;
+    registrationUrl?: string;
+    resource?: string;
     clientId?: string;
     hasClientSecret: boolean;
     scope?: string;

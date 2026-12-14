@@ -7,6 +7,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import cors from "cors";
 import express, { type Response } from "express";
 import { AuthService, type AuthenticatedRequest } from "../auth/authService.js";
+import { OAuthBootstrapError } from "../auth/oauthManager.js";
 import { getProjectRoot } from "../config/loadConfig.js";
 import { PlaygroundAgent } from "../demo/playgroundAgent.js";
 import {
@@ -850,16 +851,49 @@ export async function createHttpGatewayServer(options: {
 
       let syncOk = false;
       let syncError: string | null = null;
-      const shouldAutoSync =
-        body.autoSync !== false &&
-        (created.auth.type !== "oauth" || created.auth.oauth?.grantType === "client_credentials");
+      let oauthAuthorizeUrl: string | null = null;
+      let oauthAutoRegistered = false;
+      let oauthError: string | null = null;
+      let oauthErrorCode: string | null = null;
+      let oauthDetected = false;
 
-      if (shouldAutoSync) {
+      const isInteractiveOAuth =
+        created.auth.type === "oauth" && created.auth.oauth?.grantType === "authorization_code";
+
+      if (isInteractiveOAuth && body.autoAuthorize !== false) {
+        try {
+          const defaultRedirectUri = `${resolvePublicOrigin(req)}/api/oauth/callback`;
+          const boot = await runtime.oauth.bootstrapAndStartAuthorizationFlow({
+            userId: uid,
+            server: created,
+            defaultRedirectUri,
+            persistOAuthPatch: (patch) =>
+              runtime.store.updateCustomServerOAuthConfig(created.id, uid, patch) ?? created
+          });
+          oauthAuthorizeUrl = boot.authorizeUrl;
+          oauthAutoRegistered = boot.dynamicallyRegistered;
+        } catch (err) {
+          oauthError = err instanceof Error ? err.message : String(err);
+          if (err instanceof OAuthBootstrapError) {
+            oauthErrorCode = err.code;
+          }
+          runtime.store.updateCustomServerSyncResult(created.id, uid, { lastError: oauthError });
+        }
+      } else if (body.autoSync !== false) {
         try {
           await runtime.pool.syncUserServer(uid, created.id);
           syncOk = true;
         } catch (err) {
           syncError = err instanceof Error ? err.message : String(err);
+          // If an unauthenticated HTTP server rejects with 401/Unauthorized, probe whether it supports OAuth 2.1!
+          if (created.transport === "http" && created.auth.type === "none" && created.url) {
+            try {
+              await runtime.oauth.discoverMetadata(created.url);
+              oauthDetected = true;
+            } catch {
+              // not OAuth
+            }
+          }
         }
       }
 
@@ -869,7 +903,12 @@ export async function createHttpGatewayServer(options: {
         ok: true,
         server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(fresh)),
         syncOk,
-        syncError
+        syncError,
+        oauthAuthorizeUrl,
+        oauthAutoRegistered,
+        oauthError,
+        oauthErrorCode,
+        oauthDetected
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -985,18 +1024,27 @@ export async function createHttpGatewayServer(options: {
       const authReq = req as AuthenticatedRequest;
       const uid = authReq.authUser!.id;
       const serverId = String(req.params.serverId ?? "");
-      const server = runtime.store.getInternalCustomServerById(serverId, uid);
+      let server = runtime.store.getInternalCustomServerById(serverId, uid);
       if (!server) {
         res.status(404).json({ ok: false, error: "未找到对应的自定义 MCP 服务或无权操作" });
         return;
       }
+
+      // Allow seamless upgrade from auth.type === "none" to OAuth when user clicks "Switch to OAuth & Authorize"
       if (server.auth.type !== "oauth" || !server.auth.oauth) {
-        res.status(400).json({ ok: false, error: "该服务未启用 OAuth 鉴权模式" });
-        return;
+        if (server.transport === "http" && server.url) {
+          server =
+            runtime.store.updateCustomServerOAuthConfig(serverId, uid, {
+              grantType: "authorization_code"
+            }) ?? server;
+        } else {
+          res.status(400).json({ ok: false, error: "该服务未启用 OAuth 鉴权模式" });
+          return;
+        }
       }
 
-      if (server.auth.oauth.grantType === "client_credentials") {
-        const bundle = await runtime.oauth.fetchClientCredentialsToken(server.auth.oauth);
+      if (server.auth.oauth!.grantType === "client_credentials") {
+        const bundle = await runtime.oauth.fetchClientCredentialsToken(server.auth.oauth!);
         const updated = runtime.store.updateCustomServerOAuthTokens(serverId, uid, bundle) ?? server;
         await runtime.pool.reapUserServer(uid, serverId);
         res.json({
@@ -1008,18 +1056,34 @@ export async function createHttpGatewayServer(options: {
       }
 
       const defaultRedirectUri = `${resolvePublicOrigin(req)}/api/oauth/callback`;
-      const flow = runtime.oauth.startAuthorizationCodeFlow({
+      const boot = await runtime.oauth.bootstrapAndStartAuthorizationFlow({
         userId: uid,
         server,
-        defaultRedirectUri
+        defaultRedirectUri,
+        persistOAuthPatch: (patch) =>
+          runtime.store.updateCustomServerOAuthConfig(serverId, uid, patch) ?? server!
       });
       res.json({
         ok: true,
         mode: "authorization_code",
-        ...flow
+        authorizeUrl: boot.authorizeUrl,
+        state: boot.state,
+        redirectUri: boot.redirectUri,
+        discovered: boot.discovered,
+        dynamicallyRegistered: boot.dynamicallyRegistered,
+        server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(boot.server))
       });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      const code = err instanceof OAuthBootstrapError ? err.code : undefined;
+      const uid = (req as AuthenticatedRequest).authUser!.id;
+      const serverId = String(req.params.serverId ?? "");
+      const latest = runtime.store.getInternalCustomServerById(serverId, uid);
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        code,
+        server: latest ? enrichUserServer(uid, runtime.store.sanitizeCustomServer(latest)) : undefined
+      });
     }
   });
 
@@ -1115,7 +1179,8 @@ ${ok ? "setTimeout(function(){ window.close(); }, 1200);" : ""}
         server,
         code,
         codeVerifier: flow.codeVerifier,
-        redirectUri: flow.redirectUri
+        redirectUri: flow.redirectUri,
+        resource: flow.resource
       });
 
       runtime.store.updateCustomServerOAuthTokens(flow.serverId, flow.userId, bundle);

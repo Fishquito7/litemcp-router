@@ -370,6 +370,8 @@ export interface PublicCustomMcpServer {
       grantType: OAuthGrantMode;
       authorizationUrl?: string;
       tokenUrl?: string;
+      registrationUrl?: string;
+      resource?: string;
       clientId?: string;
       hasClientSecret: boolean;
       scope?: string;

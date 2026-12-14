@@ -729,6 +729,7 @@ async function main(): Promise<void> {
         verifyAuth: (authHeader: string | undefined) => boolean;
         toolName: string;
         toolDesc: string;
+        wwwAuthenticateHeader?: (getOrigin: () => string) => string;
         onExtraRoutes?: (app: express.Express, getOrigin: () => string) => void;
       }): Promise<{ url: string; origin: string; close: () => Promise<void> }> => {
         const mockApp = express();
@@ -741,6 +742,9 @@ async function main(): Promise<void> {
         const sessions = new Map<string, StreamableHTTPServerTransport>();
         mockApp.post("/mcp", async (req, res) => {
           if (!opts.verifyAuth(req.header("authorization"))) {
+            if (opts.wwwAuthenticateHeader) {
+              res.setHeader("WWW-Authenticate", opts.wwwAuthenticateHeader(() => resolvedOrigin));
+            }
             res.status(401).json({ error: "unauthorized_downstream" });
             return;
           }
@@ -822,6 +826,7 @@ async function main(): Promise<void> {
       const validOAuthTokens = new Set<string>();
       const issuedAuthCodes = new Map<string, { codeChallenge: string; clientId: string }>();
       const validRefreshTokens = new Set<string>();
+      const registeredDynamicClients = new Set<string>();
       const oauthClientId = "cid_litemcp_test";
       const oauthClientSecret = "csec_litemcp_topsecret";
 
@@ -829,11 +834,14 @@ async function main(): Promise<void> {
         verifyAuth: (h) => Boolean(h && h.startsWith("Bearer ") && validOAuthTokens.has(h.slice(7))),
         toolName: "query_private_crm",
         toolDesc: "查询企业私有客户关系CRM线索档案 Query private CRM leads via OAuth",
+        wwwAuthenticateHeader: (getOrigin) =>
+          `Bearer resource_metadata="${getOrigin()}/.well-known/oauth-protected-resource", scope="crm:query"`,
         onExtraRoutes: (mockApp, getOrigin) => {
           mockApp.get("/.well-known/oauth-protected-resource", (_req, res) => {
             res.json({
               resource: `${getOrigin()}/mcp`,
-              authorization_servers: [getOrigin()]
+              authorization_servers: [getOrigin()],
+              scopes_supported: ["mcp:read", "crm:query"]
             });
           });
           mockApp.get("/.well-known/oauth-authorization-server", (_req, res) => {
@@ -841,7 +849,24 @@ async function main(): Promise<void> {
               issuer: getOrigin(),
               authorization_endpoint: `${getOrigin()}/oauth/authorize`,
               token_endpoint: `${getOrigin()}/oauth/token`,
+              registration_endpoint: `${getOrigin()}/oauth/register`,
               scopes_supported: ["mcp:read", "crm:query"]
+            });
+          });
+          // RFC 7591 Dynamic Client Registration (DCR)
+          mockApp.post("/oauth/register", (req, res) => {
+            const redirectUris = Array.isArray(req.body?.redirect_uris) ? req.body.redirect_uris : [];
+            if (redirectUris.length === 0) {
+              res.status(400).json({ error: "invalid_redirect_uri" });
+              return;
+            }
+            const dcrClientId = `dcr_${crypto.randomBytes(8).toString("hex")}`;
+            registeredDynamicClients.add(dcrClientId);
+            res.status(201).json({
+              client_id: dcrClientId,
+              client_name: req.body?.client_name ?? "LiteMCP-Router",
+              redirect_uris: redirectUris,
+              token_endpoint_auth_method: "none"
             });
           });
           mockApp.post("/oauth/token", (req, res) => {
@@ -859,8 +884,13 @@ async function main(): Promise<void> {
             if (grantType === "authorization_code") {
               const code = String(req.body.code ?? "");
               const verifier = String(req.body.code_verifier ?? "");
+              const reqCid = String(req.body.client_id ?? "");
               const entry = issuedAuthCodes.get(code);
-              if (!entry || entry.clientId !== String(req.body.client_id ?? "")) {
+              if (
+                !entry ||
+                entry.clientId !== reqCid ||
+                (reqCid !== oauthClientId && !registeredDynamicClients.has(reqCid))
+              ) {
                 res.status(400).json({ error: "invalid_grant" });
                 return;
               }
@@ -1009,59 +1039,45 @@ async function main(): Promise<void> {
         assert.equal(oauthM2mJson.server.toolCount, 1);
         assert.equal(oauthM2mJson.server.auth.oauth?.status, "connected");
 
-        // 10D. Carol tests RFC 9728/8414 OAuth Discovery + Authorization Code + PKCE S256 + Callback + Refresh
-        const discRes = await fetch(`${baseUrl}/api/servers/oauth/discover`, {
-          method: "POST",
-          headers: carolHdrs,
-          body: JSON.stringify({ url: oauthMock.url })
-        });
-        assert.equal(discRes.status, 200);
-        const discJson = (await discRes.json()) as {
-          metadata: { authorizationEndpoint: string; tokenEndpoint: string };
-        };
-        assert.equal(discJson.metadata.authorizationEndpoint, `${oauthMock.origin}/oauth/authorize`);
-        assert.equal(discJson.metadata.tokenEndpoint, `${oauthMock.origin}/oauth/token`);
-
+        // 10D. Carol tests ZERO-CONFIG URL-only OAuth 2.1 (401 probe + RFC 9728/8414 discovery + RFC 7591 DCR + PKCE S256 + Callback + Refresh)
+        // Notice: Carol ONLY passes the URL and auth.type="oauth" — NO authorizationUrl, NO tokenUrl, NO clientId!
         const oauthPkceCreate = await fetch(`${baseUrl}/api/servers`, {
           method: "POST",
           headers: carolHdrs,
           body: JSON.stringify({
-            name: "Carol OAuth PKCE CRM",
+            name: "Carol Zero-Config OAuth PKCE CRM",
             slug: "carol_oauth_pkce",
             transport: "http",
             url: oauthMock.url,
-            auth: {
-              type: "oauth",
-              oauth: {
-                grantType: "authorization_code",
-                authorizationUrl: discJson.metadata.authorizationEndpoint,
-                tokenUrl: discJson.metadata.tokenEndpoint,
-                clientId: oauthClientId,
-                clientSecret: oauthClientSecret,
-                scope: "crm:query"
-              }
-            }
+            auth: { type: "oauth" }
           })
         });
         assert.equal(oauthPkceCreate.status, 201);
-        const pkceSrvId = ((await oauthPkceCreate.json()) as { server: { id: string } }).server.id;
+        const pkceCreateJson = (await oauthPkceCreate.json()) as {
+          server: { id: string; auth: { oauth?: { clientId?: string } } };
+          oauthAuthorizeUrl: string | null;
+          oauthAutoRegistered: boolean;
+        };
+        const pkceSrvId = pkceCreateJson.server.id;
+        assert.ok(pkceCreateJson.oauthAuthorizeUrl, "POST /api/servers with URL-only OAuth must immediately return authorizeUrl");
+        assert.equal(pkceCreateJson.oauthAutoRegistered, true, "RFC 7591 Dynamic Client Registration must run automatically");
 
-        const startRes = await fetch(`${baseUrl}/api/servers/${pkceSrvId}/oauth/start`, {
-          method: "POST",
-          headers: carolHdrs
-        });
-        assert.equal(startRes.status, 200);
-        const startJson = (await startRes.json()) as { authorizeUrl: string; state: string };
-        const authUrlParsed = new URL(startJson.authorizeUrl);
+        const authUrlParsed = new URL(pkceCreateJson.oauthAuthorizeUrl!);
+        assert.equal(authUrlParsed.origin, oauthMock.origin);
+        assert.equal(authUrlParsed.pathname, "/oauth/authorize");
         assert.equal(authUrlParsed.searchParams.get("code_challenge_method"), "S256");
+        assert.equal(authUrlParsed.searchParams.get("resource"), `${oauthMock.origin}/mcp`);
+        const dcrClientId = authUrlParsed.searchParams.get("client_id")!;
+        assert.ok(dcrClientId.startsWith("dcr_"), `Expected DCR client_id, got ${dcrClientId}`);
         const challenge = authUrlParsed.searchParams.get("code_challenge")!;
-        assert.ok(challenge.length > 20);
+        const stateParam = authUrlParsed.searchParams.get("state")!;
+        assert.ok(challenge.length > 20 && stateParam.length > 20);
 
         // Simulate upstream OAuth provider redirecting back to /api/oauth/callback with code & state
         const mockAuthCode = `code_${crypto.randomBytes(8).toString("hex")}`;
-        issuedAuthCodes.set(mockAuthCode, { codeChallenge: challenge, clientId: oauthClientId });
+        issuedAuthCodes.set(mockAuthCode, { codeChallenge: challenge, clientId: dcrClientId });
         const cbRes = await fetch(
-          `${baseUrl}/api/oauth/callback?code=${encodeURIComponent(mockAuthCode)}&state=${encodeURIComponent(startJson.state)}`
+          `${baseUrl}/api/oauth/callback?code=${encodeURIComponent(mockAuthCode)}&state=${encodeURIComponent(stateParam)}`
         );
         assert.equal(cbRes.status, 200);
         const cbHtml = await cbRes.text();
