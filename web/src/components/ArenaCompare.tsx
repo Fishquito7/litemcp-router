@@ -35,7 +35,7 @@ const DEMO_SCENARIOS = [
     select: ""
   },
   {
-    title: "一人公司季度 30 万免税额度测算",
+    title: "企业季度 30 万免税额度测算",
     prompt: "公司这个季度开了 26.8 万普票，帮我算一下要不要交增值税以及还剩多少免税额度",
     select: ""
   },
@@ -238,7 +238,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
               type="text"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="向 OPC 超级个体 AI 网关下达任意中文任务..."
+              placeholder="输入任意中文任务，自动在内置工具库与你的私有托管 MCP 中检索执行..."
               className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
             />
             <button

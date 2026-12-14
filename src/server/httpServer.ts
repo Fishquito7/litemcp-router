@@ -9,8 +9,18 @@ import express, { type Response } from "express";
 import { AuthService, type AuthenticatedRequest } from "../auth/authService.js";
 import { getProjectRoot } from "../config/loadConfig.js";
 import { PlaygroundAgent } from "../demo/playgroundAgent.js";
-import { toNativeMcpToolSchema } from "../optimizer/tokenLedger.js";
-import type { GatewayMode, OpcDomain, RouterConfig } from "../types.js";
+import {
+  countJsonTokens,
+  countTokens,
+  toNativeMcpToolSchema
+} from "../optimizer/tokenLedger.js";
+import type {
+  CustomServerAuthConfig,
+  CustomServerTransport,
+  GatewayMode,
+  OpcDomain,
+  RouterConfig
+} from "../types.js";
 import { logger } from "../utils/logger.js";
 import { GatewayRuntime } from "./mcpGateway.js";
 
@@ -405,6 +415,11 @@ export async function createHttpGatewayServer(options: {
       (s) => s.userId === authReq.authUser!.id
     ).length;
 
+    const userCustomServers = runtime.store.listCustomServersForUser(authReq.authUser!.id);
+    const userCustomToolsCount = userCustomServers
+      .filter((s) => s.enabled)
+      .reduce((acc, s) => acc + s.toolCount, 0);
+
     res.json({
       user,
       gateway: {
@@ -419,11 +434,16 @@ export async function createHttpGatewayServer(options: {
         activeMcpSessions: userSessions,
         activePageCursors: runtime.pruner.getActiveCacheCount()
       },
-      tokens: summary,
+      tokens: {
+        ...summary,
+        totalToolsRegistered: summary.totalToolsRegistered + userCustomToolsCount
+      },
       servers: {
-        total: servers.length,
+        total: servers.length + userCustomServers.length,
         realCount: servers.filter((s) => s.source === "real").length,
         sandboxCount: servers.filter((s) => s.source === "sandbox").length,
+        customCount: userCustomServers.length,
+        customToolCount: userCustomToolsCount,
         readyCount: servers.filter((s) => s.state === "ready").length,
         dormantCount: servers.filter((s) => s.state === "dormant").length
       },
@@ -457,11 +477,12 @@ export async function createHttpGatewayServer(options: {
   });
 
   app.get("/api/tools", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
     const domain = typeof req.query.domain === "string" ? req.query.domain : "";
     const serverId = typeof req.query.serverId === "string" ? req.query.serverId : "";
     const keyword = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
 
-    let list = runtime.pool.getAllTools();
+    let list = runtime.pool.getToolsForUser(authReq.authUser!.id);
     if (domain) list = list.filter((t) => t.domain === domain);
     if (serverId) list = list.filter((t) => t.serverId === serverId);
     if (keyword) {
@@ -475,18 +496,28 @@ export async function createHttpGatewayServer(options: {
 
     res.json({
       total: list.length,
-      tools: list.slice(0, 120).map((t) => ({
-        toolId: t.toolId,
-        serverId: t.serverId,
-        domain: t.domain,
-        domainZh: t.domainZh,
-        summaryZh: t.summaryZh,
-        source: t.source,
-        returnsLargePayload: Boolean(t.returnsLargePayload),
-        tsSignature: runtime.distiller.distillSignature(t),
-        rawSchemaTokens: runtime.ledger.getToolRawSchemaTokens(t.toolId),
-        distilledTokens: runtime.ledger.getToolDistilledTokens(t.toolId)
-      }))
+      tools: list.slice(0, 150).map((t) => {
+        const tsSignature = runtime.distiller.distillSignature(t);
+        const rawSchemaTokens = t.isCustom
+          ? countJsonTokens(toNativeMcpToolSchema(t))
+          : runtime.ledger.getToolRawSchemaTokens(t.toolId);
+        const distilledTokens = t.isCustom
+          ? countTokens(tsSignature)
+          : runtime.ledger.getToolDistilledTokens(t.toolId);
+        return {
+          toolId: t.toolId,
+          serverId: t.serverId,
+          domain: t.domain,
+          domainZh: t.domainZh,
+          summaryZh: t.summaryZh,
+          source: t.source,
+          isCustom: Boolean(t.isCustom),
+          returnsLargePayload: Boolean(t.returnsLargePayload),
+          tsSignature,
+          rawSchemaTokens,
+          distilledTokens
+        };
+      })
     });
   });
 
@@ -524,12 +555,24 @@ export async function createHttpGatewayServer(options: {
         domain,
         lastToolId,
         topK: Number.isFinite(topK) ? topK : 5,
-        enablePrewarm: false
+        enablePrewarm: false,
+        userId: req.authUser?.id
       });
 
       const topToolDef = trace.candidates[0]
-        ? runtime.pool.getTool(trace.candidates[0].toolId)
+        ? runtime.pool.getToolForUser(trace.candidates[0].toolId, req.authUser?.id)
         : undefined;
+
+      const topRawTokens = topToolDef
+        ? topToolDef.isCustom
+          ? countJsonTokens(toNativeMcpToolSchema(topToolDef))
+          : runtime.ledger.getToolRawSchemaTokens(topToolDef.toolId)
+        : 0;
+      const topDistilledTokens = topToolDef
+        ? topToolDef.isCustom
+          ? countTokens(runtime.distiller.distillSignature(topToolDef))
+          : runtime.ledger.getToolDistilledTokens(topToolDef.toolId)
+        : 0;
 
       res.json({
         ...trace,
@@ -542,16 +585,11 @@ export async function createHttpGatewayServer(options: {
           ? {
               toolId: topToolDef.toolId,
               rawJsonSchema: JSON.stringify(toNativeMcpToolSchema(topToolDef), null, 2),
-              rawSchemaTokens: runtime.ledger.getToolRawSchemaTokens(topToolDef.toolId),
+              rawSchemaTokens: topRawTokens,
               distilledTsSignature: `${runtime.distiller.distillSignature(topToolDef)}\n// ${runtime.distiller.generateL1Summary(topToolDef)}`,
-              distilledTokens: runtime.ledger.getToolDistilledTokens(topToolDef.toolId),
+              distilledTokens: topDistilledTokens,
               compressionPct: Number(
-                (
-                  ((runtime.ledger.getToolRawSchemaTokens(topToolDef.toolId) -
-                    runtime.ledger.getToolDistilledTokens(topToolDef.toolId)) /
-                    Math.max(1, runtime.ledger.getToolRawSchemaTokens(topToolDef.toolId))) *
-                  100
-                ).toFixed(1)
+                (((topRawTokens - topDistilledTokens) / Math.max(1, topRawTokens)) * 100).toFixed(1)
               )
             }
           : null
@@ -720,6 +758,9 @@ export async function createHttpGatewayServer(options: {
     });
 
     const offPool = runtime.pool.onStateChange((snap) => {
+      if (snap.ownerUserId && !isAdmin && snap.ownerUserId !== currentUser.id) {
+        return;
+      }
       writeEvent("pool", snap);
     });
 
@@ -734,6 +775,368 @@ export async function createHttpGatewayServer(options: {
       offLedger();
       offPool();
     });
+  });
+
+  // =========================================================================
+  // 3B. User-Isolated Custom MCP Server Hosting (stdio & http, Bearer & OAuth)
+  // =========================================================================
+
+  const enrichUserServer = (userId: string, srv: ReturnType<typeof runtime.store.sanitizeCustomServer>) => ({
+    ...srv,
+    ...runtime.pool.getUserServerRuntime(userId, srv.id)
+  });
+
+  const resolvePublicOrigin = (req: express.Request): string => {
+    const proto = (req.header("x-forwarded-proto") || req.protocol || "http").split(",")[0].trim();
+    const hostHeader = req.header("x-forwarded-host") || req.header("host");
+    if (hostHeader) return `${proto}://${hostHeader}`;
+    return config.gateway.publicBaseUrl.replace(/\/+$/, "");
+  };
+
+  app.get("/api/servers", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const uid = authReq.authUser!.id;
+    const servers = runtime.store.listCustomServersForUser(uid).map((s) => enrichUserServer(uid, s));
+    res.json({ ok: true, servers });
+  });
+
+  app.post("/api/servers/oauth/discover", auth.requireUser, async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const url = typeof body.url === "string" ? body.url.trim() : "";
+      if (!url) {
+        res.status(400).json({ ok: false, error: "请先填写 HTTP MCP 端点 URL" });
+        return;
+      }
+      const metadata = await runtime.oauth.discoverMetadata(url);
+      res.json({ ok: true, metadata });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/servers", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      const created = runtime.store.createCustomServer(uid, {
+        name: typeof body.name === "string" ? body.name : "",
+        slug: typeof body.slug === "string" ? body.slug : undefined,
+        description: typeof body.description === "string" ? body.description : undefined,
+        domain: typeof body.domain === "string" ? (body.domain as OpcDomain) : undefined,
+        transport: body.transport === "http" ? "http" : ("stdio" as CustomServerTransport),
+        enabled: body.enabled !== false,
+        command: typeof body.command === "string" ? body.command : undefined,
+        args: Array.isArray(body.args) ? body.args.map((a) => String(a)) : undefined,
+        cwd: typeof body.cwd === "string" ? body.cwd : undefined,
+        env:
+          body.env && typeof body.env === "object" && !Array.isArray(body.env)
+            ? (body.env as Record<string, string>)
+            : undefined,
+        idleTtlMs: typeof body.idleTtlMs === "number" ? body.idleTtlMs : undefined,
+        url: typeof body.url === "string" ? body.url : undefined,
+        httpProtocol: body.httpProtocol === "sse" ? "sse" : "streamable-http",
+        headers:
+          body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)
+            ? (body.headers as Record<string, string>)
+            : undefined,
+        auth:
+          body.auth && typeof body.auth === "object"
+            ? (body.auth as CustomServerAuthConfig)
+            : { type: "none" }
+      });
+
+      let syncOk = false;
+      let syncError: string | null = null;
+      const shouldAutoSync =
+        body.autoSync !== false &&
+        (created.auth.type !== "oauth" || created.auth.oauth?.grantType === "client_credentials");
+
+      if (shouldAutoSync) {
+        try {
+          await runtime.pool.syncUserServer(uid, created.id);
+          syncOk = true;
+        } catch (err) {
+          syncError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      runtime.router.invalidateUserOverlay(uid);
+      const fresh = runtime.store.getInternalCustomServerById(created.id, uid) ?? created;
+      res.status(201).json({
+        ok: true,
+        server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(fresh)),
+        syncOk,
+        syncError
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.patch("/api/servers/:serverId", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const serverId = String(req.params.serverId ?? "");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      const updated = runtime.store.updateCustomServer(serverId, uid, {
+        name: typeof body.name === "string" ? body.name : undefined,
+        description: typeof body.description === "string" ? body.description : undefined,
+        domain: typeof body.domain === "string" ? (body.domain as OpcDomain) : undefined,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+        command: typeof body.command === "string" ? body.command : undefined,
+        args: Array.isArray(body.args) ? body.args.map((a) => String(a)) : undefined,
+        cwd: typeof body.cwd === "string" ? body.cwd : undefined,
+        env:
+          body.env && typeof body.env === "object" && !Array.isArray(body.env)
+            ? (body.env as Record<string, string>)
+            : undefined,
+        idleTtlMs: typeof body.idleTtlMs === "number" ? body.idleTtlMs : undefined,
+        url: typeof body.url === "string" ? body.url : undefined,
+        httpProtocol:
+          body.httpProtocol === "sse"
+            ? "sse"
+            : body.httpProtocol === "streamable-http"
+              ? "streamable-http"
+              : undefined,
+        headers:
+          body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)
+            ? (body.headers as Record<string, string>)
+            : undefined,
+        auth:
+          body.auth && typeof body.auth === "object"
+            ? (body.auth as CustomServerAuthConfig)
+            : undefined
+      });
+
+      await runtime.pool.reapUserServer(uid, serverId);
+      runtime.router.invalidateUserOverlay(uid);
+
+      res.json({
+        ok: true,
+        server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(updated))
+      });
+    } catch (err) {
+      res.status(403).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete("/api/servers/:serverId", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const isAdmin = authReq.authUser!.role === "admin";
+      const serverId = String(req.params.serverId ?? "");
+      const removed = runtime.store.deleteCustomServer(serverId, uid, isAdmin);
+      await runtime.pool.reapUserServer(removed.ownerUserId, serverId);
+      runtime.router.invalidateUserOverlay(removed.ownerUserId);
+      res.json({ ok: true, id: serverId });
+    } catch (err) {
+      res.status(403).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/servers/:serverId/sync", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const serverId = String(req.params.serverId ?? "");
+      const owned = runtime.store.getInternalCustomServerById(serverId, uid);
+      if (!owned) {
+        res.status(404).json({ ok: false, error: "未找到对应的自定义 MCP 服务或无权操作" });
+        return;
+      }
+      const synced = await runtime.pool.syncUserServer(uid, serverId);
+      runtime.router.invalidateUserOverlay(uid);
+      res.json({
+        ok: true,
+        discoveredToolsCount: synced.discoveredTools.length,
+        wakeLatencyMs: synced.wakeLatencyMs,
+        server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(synced.server))
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/servers/:serverId/reap", auth.requireUser, async (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const uid = authReq.authUser!.id;
+    const serverId = String(req.params.serverId ?? "");
+    const owned = runtime.store.getInternalCustomServerById(serverId, uid);
+    if (!owned) {
+      res.status(404).json({ ok: false, error: "未找到对应的自定义 MCP 服务或无权操作" });
+      return;
+    }
+    const reaped = await runtime.pool.reapUserServer(uid, serverId);
+    res.json({
+      ok: true,
+      reaped,
+      server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(owned))
+    });
+  });
+
+  app.post("/api/servers/:serverId/oauth/start", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const serverId = String(req.params.serverId ?? "");
+      const server = runtime.store.getInternalCustomServerById(serverId, uid);
+      if (!server) {
+        res.status(404).json({ ok: false, error: "未找到对应的自定义 MCP 服务或无权操作" });
+        return;
+      }
+      if (server.auth.type !== "oauth" || !server.auth.oauth) {
+        res.status(400).json({ ok: false, error: "该服务未启用 OAuth 鉴权模式" });
+        return;
+      }
+
+      if (server.auth.oauth.grantType === "client_credentials") {
+        const bundle = await runtime.oauth.fetchClientCredentialsToken(server.auth.oauth);
+        const updated = runtime.store.updateCustomServerOAuthTokens(serverId, uid, bundle) ?? server;
+        await runtime.pool.reapUserServer(uid, serverId);
+        res.json({
+          ok: true,
+          mode: "client_credentials",
+          server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(updated))
+        });
+        return;
+      }
+
+      const defaultRedirectUri = `${resolvePublicOrigin(req)}/api/oauth/callback`;
+      const flow = runtime.oauth.startAuthorizationCodeFlow({
+        userId: uid,
+        server,
+        defaultRedirectUri
+      });
+      res.json({
+        ok: true,
+        mode: "authorization_code",
+        ...flow
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/servers/:serverId/oauth/refresh", auth.requireUser, async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const uid = authReq.authUser!.id;
+      const serverId = String(req.params.serverId ?? "");
+      const server = runtime.store.getInternalCustomServerById(serverId, uid);
+      if (!server || server.auth.type !== "oauth" || !server.auth.oauth) {
+        res.status(404).json({ ok: false, error: "未找到 OAuth 托管服务或无权操作" });
+        return;
+      }
+      const bundle =
+        server.auth.oauth.grantType === "client_credentials"
+          ? await runtime.oauth.fetchClientCredentialsToken(server.auth.oauth)
+          : await runtime.oauth.refreshAccessToken(server.auth.oauth);
+      const updated = runtime.store.updateCustomServerOAuthTokens(serverId, uid, bundle) ?? server;
+      await runtime.pool.reapUserServer(uid, serverId);
+      res.json({
+        ok: true,
+        server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(updated))
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/servers/:serverId/oauth/disconnect", auth.requireUser, async (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const uid = authReq.authUser!.id;
+    const serverId = String(req.params.serverId ?? "");
+    const updated = runtime.store.updateCustomServerOAuthTokens(serverId, uid, null);
+    if (!updated) {
+      res.status(404).json({ ok: false, error: "未找到 OAuth 托管服务或无权操作" });
+      return;
+    }
+    await runtime.pool.reapUserServer(uid, serverId);
+    res.json({
+      ok: true,
+      server: enrichUserServer(uid, runtime.store.sanitizeCustomServer(updated))
+    });
+  });
+
+  // OAuth 2.0 Authorization Code Callback (bound strictly to one-time state -> (userId, serverId))
+  app.get("/api/oauth/callback", async (req, res) => {
+    const renderCallbackHtml = (ok: boolean, message: string, serverId?: string) => {
+      const safeMsg = message.replace(/[<>&"']/g, (ch) =>
+        ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" }[ch] ?? ch)
+      );
+      const payload = JSON.stringify({ type: "litemcp-oauth-callback", ok, message, serverId });
+      return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>OAuth 授权结果</title></head>
+<body style="font-family:system-ui,sans-serif;background:#f7f8fa;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+<div style="background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:28px 32px;max-width:440px;text-align:center;box-shadow:0 4px 16px rgba(15,23,42,0.06)">
+<h2 style="margin:0 0 8px;color:${ok ? "#059669" : "#e11d48"}">${ok ? "OAuth 授权成功" : "OAuth 授权失败"}</h2>
+<p style="margin:0 0 18px;font-size:13px;color:#475569;line-height:1.6">${safeMsg}</p>
+<button onclick="window.close()" style="background:#4d6bfe;color:#fff;border:none;border-radius:10px;padding:8px 18px;font-size:13px;cursor:pointer">关闭窗口并返回控制台</button>
+</div>
+<script>
+try { if (window.opener) { window.opener.postMessage(${payload}, "*"); } } catch (e) {}
+${ok ? "setTimeout(function(){ window.close(); }, 1200);" : ""}
+</script></body></html>`;
+    };
+
+    try {
+      const errParam = typeof req.query.error === "string" ? req.query.error : "";
+      const errDesc = typeof req.query.error_description === "string" ? req.query.error_description : "";
+      if (errParam) {
+        res.status(400).send(renderCallbackHtml(false, errDesc || errParam));
+        return;
+      }
+
+      const code = typeof req.query.code === "string" ? req.query.code : "";
+      const state = typeof req.query.state === "string" ? req.query.state : "";
+      if (!code || !state) {
+        res.status(400).send(renderCallbackHtml(false, "回调缺少 code 或 state 参数"));
+        return;
+      }
+
+      const flow = runtime.oauth.consumePendingFlow(state);
+      if (!flow) {
+        res.status(400).send(renderCallbackHtml(false, "OAuth state 无效或已过期，请返回控制台重新发起授权"));
+        return;
+      }
+
+      const server = runtime.store.getInternalCustomServerById(flow.serverId, flow.userId);
+      if (!server) {
+        res.status(404).send(renderCallbackHtml(false, "对应的自定义 MCP 服务已不存在"));
+        return;
+      }
+
+      const bundle = await runtime.oauth.exchangeAuthorizationCode({
+        server,
+        code,
+        codeVerifier: flow.codeVerifier,
+        redirectUri: flow.redirectUri
+      });
+
+      runtime.store.updateCustomServerOAuthTokens(flow.serverId, flow.userId, bundle);
+      await runtime.pool.reapUserServer(flow.userId, flow.serverId);
+
+      // Best-effort tool sync immediately after successful OAuth authorization
+      let syncNote = "";
+      try {
+        const synced = await runtime.pool.syncUserServer(flow.userId, flow.serverId);
+        runtime.router.invalidateUserOverlay(flow.userId);
+        syncNote = `，已自动同步 ${synced.discoveredTools.length} 个工具`;
+      } catch {
+        syncNote = "，请回到控制台点击「同步工具」拉取工具列表";
+      }
+
+      res.status(200).send(
+        renderCallbackHtml(true, `服务「${server.name}」已完成 OAuth 令牌绑定${syncNote}。`, flow.serverId)
+      );
+    } catch (err) {
+      res.status(400).send(renderCallbackHtml(false, err instanceof Error ? err.message : String(err)));
+    }
   });
 
   // =========================================================================
@@ -804,6 +1207,14 @@ export async function createHttpGatewayServer(options: {
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  app.get("/api/admin/servers", auth.requireUser, auth.requireAdmin, (_req, res) => {
+    const servers = runtime.store.listAllCustomServersForAdmin().map((s) => ({
+      ...s,
+      ...runtime.pool.getUserServerRuntime(s.ownerUserId, s.id)
+    }));
+    res.json({ ok: true, servers });
   });
 
   app.get("/api/admin/usage/logs", auth.requireUser, auth.requireAdmin, (req, res) => {

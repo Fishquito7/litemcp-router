@@ -1,5 +1,10 @@
+import {
+  countJsonTokens,
+  countTokens,
+  toNativeMcpToolSchema,
+  type TokenLedger
+} from "../optimizer/tokenLedger.js";
 import type { SchemaDistiller } from "../optimizer/schemaDistiller.js";
-import type { TokenLedger } from "../optimizer/tokenLedger.js";
 import type { SouthboundProcessPool } from "../pool/processPool.js";
 import type {
   OpcDomain,
@@ -19,6 +24,24 @@ export interface RouteOptions {
   topK?: number;
   lastToolId?: string;
   enablePrewarm?: boolean;
+  userId?: string;
+}
+
+interface UserRouterOverlay {
+  signature: string;
+  tools: ToolDefinition[];
+  toolById: Map<string, ToolDefinition>;
+  rawTokensById: Map<string, number>;
+  distilledTokensById: Map<string, number>;
+  bm25: Bm25ToolIndex;
+  embeddingMatrix: Float32Array;
+}
+
+function buildToolIndexText(t: ToolDefinition): string {
+  const reqParams = (t.inputSchema.required ?? []).join(", ");
+  const paramKeys = Object.keys(t.inputSchema.properties ?? {}).slice(0, 6).join(", ");
+  const tags = t.tagsZh.join(" / ");
+  return `${t.domainZh} | ${t.toolId} | ${t.summaryZh} | ${tags} | ${t.description} | params: ${reqParams || paramKeys}`;
 }
 
 export class HybridSemanticRouter {
@@ -33,6 +56,7 @@ export class HybridSemanticRouter {
   private tools: ToolDefinition[] = [];
   private toolIndexById = new Map<string, number>();
   private embeddingMatrix: Float32Array = new Float32Array(0);
+  private readonly userOverlays = new Map<string, UserRouterOverlay>();
   private initialized = false;
 
   constructor(deps: {
@@ -62,14 +86,10 @@ export class HybridSemanticRouter {
     // 2. Initialize ONNX / fallback embedder
     await this.embedder.init(options);
 
-    // 3. Pre-encode all tools into a contiguous L2-normalized Float32Array matrix
-    const indexTexts = this.tools.map((t) => {
-      const reqParams = (t.inputSchema.required ?? []).join(", ");
-      const paramKeys = Object.keys(t.inputSchema.properties ?? {}).slice(0, 6).join(", ");
-      const tags = t.tagsZh.join(" / ");
-      return `${t.domainZh} | ${t.toolId} | ${t.summaryZh} | ${tags} | ${t.description} | params: ${reqParams || paramKeys}`;
-    });
+    // 3. Pre-encode all built-in tools into a contiguous L2-normalized Float32Array matrix
+    const indexTexts = this.tools.map(buildToolIndexText);
     this.embeddingMatrix = await this.embedder.embedDocuments(indexTexts);
+    this.userOverlays.clear();
     this.initialized = true;
 
     logger.info("HybridRouter", "Hybrid semantic router indexed and ready", {
@@ -79,6 +99,58 @@ export class HybridSemanticRouter {
       dim: this.embedder.getDimension(),
       initMs: Number((performance.now() - t0).toFixed(1))
     });
+  }
+
+  invalidateUserOverlay(userId: string): void {
+    this.userOverlays.delete(userId);
+  }
+
+  private async getOrBuildUserOverlay(userId?: string): Promise<UserRouterOverlay | null> {
+    if (!userId) return null;
+    const customTools = this.pool.getUserCustomTools(userId);
+    if (customTools.length === 0) {
+      this.userOverlays.delete(userId);
+      return null;
+    }
+
+    const signature = customTools
+      .map(
+        (t) =>
+          `${t.toolId}:${t.serverId}:${t.description.length}:${Object.keys(t.inputSchema.properties ?? {}).join(",")}`
+      )
+      .join("|");
+
+    const existing = this.userOverlays.get(userId);
+    if (existing && existing.signature === signature) {
+      return existing;
+    }
+
+    const bm25 = new Bm25ToolIndex();
+    bm25.buildIndex(customTools);
+
+    const indexTexts = customTools.map(buildToolIndexText);
+    const embeddingMatrix = await this.embedder.embedDocuments(indexTexts, { skipDiskCache: true });
+
+    const toolById = new Map<string, ToolDefinition>();
+    const rawTokensById = new Map<string, number>();
+    const distilledTokensById = new Map<string, number>();
+    for (const t of customTools) {
+      toolById.set(t.toolId, t);
+      rawTokensById.set(t.toolId, countJsonTokens(toNativeMcpToolSchema(t)));
+      distilledTokensById.set(t.toolId, countTokens(this.distiller.distillSignature(t)));
+    }
+
+    const overlay: UserRouterOverlay = {
+      signature,
+      tools: customTools,
+      toolById,
+      rawTokensById,
+      distilledTokensById,
+      bm25,
+      embeddingMatrix
+    };
+    this.userOverlays.set(userId, overlay);
+    return overlay;
   }
 
   getEmbedBackend() {
@@ -100,7 +172,8 @@ export class HybridSemanticRouter {
   private async scoreSingleQuery(
     query: string,
     domain: OpcDomain | undefined,
-    lastToolId: string | undefined
+    lastToolId: string | undefined,
+    overlay: UserRouterOverlay | null
   ): Promise<{
     ranked: Array<{
       tool: ToolDefinition;
@@ -120,40 +193,64 @@ export class HybridSemanticRouter {
     const wVec = this.config.router.vectorWeight; // 0.55
     const alpha = this.config.router.markovAlpha; // 0.015
 
-    // 1. BM25 retrieval
+    // 1. BM25 retrieval across built-in catalog + strictly isolated user custom overlay
     const tBm0 = performance.now();
-    const bm25Hits = this.bm25.search(query, domain, 40);
+    const globalBm25Hits = this.bm25.search(query, domain, 40);
+    const userBm25Hits = overlay ? overlay.bm25.search(query, domain, 40) : [];
+    const combinedBm25 = [...globalBm25Hits, ...userBm25Hits].sort((a, b) => b.score - a.score);
     const bm25Ms = performance.now() - tBm0;
 
     const bm25Map = new Map<string, { score: number; rank: number }>();
-    for (const hit of bm25Hits) {
-      bm25Map.set(hit.toolId, { score: hit.score, rank: hit.rank });
+    const bmLimit = Math.min(combinedBm25.length, 40);
+    for (let r = 0; r < bmLimit; r++) {
+      const hit = combinedBm25[r];
+      if (!bm25Map.has(hit.toolId)) {
+        bm25Map.set(hit.toolId, { score: hit.score, rank: r + 1 });
+      }
     }
 
-    // 2. Dense vector dot product on contiguous Float32Array matrix
+    // 2. Dense vector dot product on global matrix + user custom matrix
     const tVec0 = performance.now();
     const qVec = await this.embedder.embedQuery(query);
     const dim = this.embedder.getDimension();
     const mat = this.embeddingMatrix;
 
-    const vecScored: Array<{ idx: number; score: number }> = [];
+    const vecScored: Array<{ tool: ToolDefinition; score: number }> = [];
     for (let i = 0; i < this.tools.length; i++) {
-      if (domain && this.tools[i].domain !== domain) continue;
+      const tool = this.tools[i];
+      if (domain && tool.domain !== domain) continue;
       let dot = 0;
       const offset = i * dim;
       for (let d = 0; d < dim; d++) {
         dot += qVec[d] * mat[offset + d];
       }
-      vecScored.push({ idx: i, score: dot });
+      vecScored.push({ tool, score: dot });
     }
+
+    if (overlay) {
+      const uMat = overlay.embeddingMatrix;
+      for (let i = 0; i < overlay.tools.length; i++) {
+        const tool = overlay.tools[i];
+        if (domain && tool.domain !== domain) continue;
+        let dot = 0;
+        const offset = i * dim;
+        for (let d = 0; d < dim; d++) {
+          dot += qVec[d] * uMat[offset + d];
+        }
+        vecScored.push({ tool, score: dot });
+      }
+    }
+
     vecScored.sort((a, b) => b.score - a.score);
     const vectorMs = performance.now() - tVec0;
 
     const vecRankMap = new Map<string, { score: number; rank: number }>();
     const vecLimit = Math.min(vecScored.length, 40);
     for (let r = 0; r < vecLimit; r++) {
-      const toolId = this.tools[vecScored[r].idx].toolId;
-      vecRankMap.set(toolId, { score: vecScored[r].score, rank: r + 1 });
+      const toolId = vecScored[r].tool.toolId;
+      if (!vecRankMap.has(toolId)) {
+        vecRankMap.set(toolId, { score: vecScored[r].score, rank: r + 1 });
+      }
     }
 
     // 3. RRF + Markov Co-occurrence Fusion
@@ -170,9 +267,10 @@ export class HybridSemanticRouter {
     }> = [];
 
     for (const toolId of candidateIds) {
-      const idx = this.toolIndexById.get(toolId);
-      if (idx === undefined) continue;
-      const tool = this.tools[idx];
+      const userTool = overlay?.toolById.get(toolId);
+      const globalIdx = this.toolIndexById.get(toolId);
+      const tool = userTool ?? (globalIdx !== undefined ? this.tools[globalIdx] : undefined);
+      if (!tool) continue;
       if (domain && tool.domain !== domain) continue;
 
       const bm = bm25Map.get(toolId);
@@ -209,6 +307,9 @@ export class HybridSemanticRouter {
     }
 
     const tStart = performance.now();
+    const overlay = await this.getOrBuildUserOverlay(options.userId);
+    const totalVisibleTools = this.tools.length + (overlay ? overlay.tools.length : 0);
+
     const queries = options.queries
       .map((q) => q.trim())
       .filter((q) => q.length > 0)
@@ -223,14 +324,13 @@ export class HybridSemanticRouter {
     let totalVectorMs = 0;
     let totalFusionMs = 0;
 
-    // Score each sub-query independently, then merge fairly across multi-query intents
     const perQueryLists: Array<{
       query: string;
       ranked: Awaited<ReturnType<HybridSemanticRouter["scoreSingleQuery"]>>["ranked"];
     }> = [];
 
     for (const q of queries) {
-      const res = await this.scoreSingleQuery(q, options.domain, options.lastToolId);
+      const res = await this.scoreSingleQuery(q, options.domain, options.lastToolId, overlay);
       totalBm25Ms += res.bm25Ms;
       totalVectorMs += res.vectorMs;
       totalFusionMs += res.fusionMs;
@@ -252,8 +352,6 @@ export class HybridSemanticRouter {
       }
     >();
 
-    // Round-robin merge so multi-task queries like ["查询昨日退货订单", "写入飞书多维表格"]
-    // surface the top tool(s) from EVERY sub-query cleanly
     const maxDepth = Math.max(topK * 2, 10);
     for (let depth = 0; depth < maxDepth; depth++) {
       for (const list of perQueryLists) {
@@ -291,15 +389,16 @@ export class HybridSemanticRouter {
     });
 
     const selected = merged.slice(0, topK);
-
-    // Normalize RRF score to an intuitive 0.00 - 0.99 display confidence score
-    // Theoretical single-query max RRF = 1 / (k + 1) + alpha ~= 0.0476 + 0.015 = 0.0626
     const maxPossibleRrf = 1 / (this.config.router.rrfK + 1);
 
     const candidates: RouteCandidate[] = selected.map((item) => {
       const tsSignature = this.distiller.distillSignature(item.tool);
-      const rawSchemaTokens = this.ledger.getToolRawSchemaTokens(item.tool.toolId);
-      const distilledTokens = this.ledger.getToolDistilledTokens(item.tool.toolId);
+      const rawSchemaTokens = item.tool.isCustom
+        ? (overlay?.rawTokensById.get(item.tool.toolId) ?? countJsonTokens(toNativeMcpToolSchema(item.tool)))
+        : this.ledger.getToolRawSchemaTokens(item.tool.toolId);
+      const distilledTokens = item.tool.isCustom
+        ? (overlay?.distilledTokensById.get(item.tool.toolId) ?? countTokens(tsSignature))
+        : this.ledger.getToolDistilledTokens(item.tool.toolId);
       return {
         toolId: item.tool.toolId,
         serverId: item.tool.serverId,
@@ -326,13 +425,14 @@ export class HybridSemanticRouter {
         ? "Hybrid BM25+HashDense"
         : "Hybrid BM25+ONNX";
 
+    const selectedToolMap = new Map(selected.map((s) => [s.tool.toolId, s.tool]));
     const rendered = this.distiller.renderSearchBlock({
       candidates: candidates.map((c) => {
-        const tool = this.tools[this.toolIndexById.get(c.toolId)!];
+        const tool = selectedToolMap.get(c.toolId)!;
         const displayScore = Math.min(0.99, Math.max(0.1, c.rrfScore / maxPossibleRrf));
         return { tool, score: displayScore, tsSignature: c.tsSignature };
       }),
-      totalRegistered: this.tools.length,
+      totalRegistered: totalVisibleTools,
       latencyMs: totalLatencyMs,
       backendLabel
     });
@@ -340,11 +440,13 @@ export class HybridSemanticRouter {
     const highConfidence =
       candidates.length > 0 && candidates[0].rrfScore >= this.config.router.highConfidenceThreshold;
 
-    // Async prewarm if top match targets a dormant real MCP server (Section 5.4.4)
+    // Async prewarm if top match targets a dormant real or user-hosted MCP server
     if (options.enablePrewarm !== false && candidates.length > 0 && highConfidence) {
-      const topServer = candidates[0].serverId;
-      if (this.pool.isRealServer(topServer)) {
-        this.pool.prewarm(topServer);
+      const topTool = selectedToolMap.get(candidates[0].toolId);
+      if (topTool?.isCustom && topTool.ownerUserId && topTool.customServerId) {
+        this.pool.prewarmUserServer(topTool.ownerUserId, topTool.customServerId);
+      } else if (this.pool.isRealServer(candidates[0].serverId)) {
+        this.pool.prewarm(candidates[0].serverId);
       }
     }
 
@@ -353,7 +455,7 @@ export class HybridSemanticRouter {
       domain: options.domain,
       lastToolId: options.lastToolId,
       embedBackend: this.embedder.getBackend(),
-      totalTools: this.tools.length,
+      totalTools: totalVisibleTools,
       latencyMs: totalLatencyMs,
       bm25Ms: Number(totalBm25Ms.toFixed(2)),
       vectorMs: Number(totalVectorMs.toFixed(2)),

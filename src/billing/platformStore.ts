@@ -2,6 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getProjectRoot } from "../config/loadConfig.js";
+import type {
+  ConfiguredCachedTool,
+  CustomMcpServerRecord,
+  CustomServerAuthConfig,
+  CustomServerTransport,
+  OAuthConnectionStatus,
+  OpcDomain,
+  PublicCustomMcpServer
+} from "../types.js";
 import { logger } from "../utils/logger.js";
 import {
   calculateUsageCost,
@@ -99,6 +108,7 @@ interface PersistedDatabase {
   apiKeys: ApiKeyRecord[];
   usageLogs: UsageRecord[];
   transactions: BalanceTransaction[];
+  customServers: CustomMcpServerRecord[];
 }
 
 export interface DailyUsageBucket {
@@ -211,6 +221,85 @@ function maskApiKey(rawKey: string): string {
   return `${rawKey.slice(0, 12)}...${rawKey.slice(-4)}`;
 }
 
+const SENSITIVE_KEY_RE = /authorization|token|secret|key|pass|cookie|credential/i;
+
+const RESERVED_BUILTIN_SLUGS = new Set([
+  "shop",
+  "live",
+  "feishu",
+  "finance",
+  "github",
+  "pg",
+  "cloud",
+  "sentry",
+  "mes",
+  "iot",
+  "vision",
+  "farm",
+  "agri",
+  "sh_ip",
+  "scenic",
+  "xhs",
+  "video",
+  "copyright",
+  "echo"
+]);
+
+function maskSecretValue(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  if (raw.length <= 8) return "••••••••";
+  return `${raw.slice(0, 4)}••••${raw.slice(-4)}`;
+}
+
+function maskRecordValues(map?: Record<string, string>): Record<string, string> | undefined {
+  if (!map) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map)) {
+    out[k] = SENSITIVE_KEY_RE.test(k) ? "••••••••" : v;
+  }
+  return out;
+}
+
+function normalizeSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+}
+
+function deriveCipherKey(secretSeed: string): Buffer {
+  return crypto.createHash("sha256").update(secretSeed, "utf8").digest();
+}
+
+function encryptSecret(plain: string | undefined, key: Buffer): string | undefined {
+  if (!plain) return undefined;
+  if (plain.startsWith("enc:v1:")) return plain;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+function decryptSecret(stored: string | undefined, key: Buffer): string | undefined {
+  if (!stored) return undefined;
+  if (!stored.startsWith("enc:v1:")) return stored;
+  const parts = stored.split(":");
+  if (parts.length !== 5) return undefined;
+  try {
+    const iv = Buffer.from(parts[2], "hex");
+    const tag = Buffer.from(parts[3], "hex");
+    const data = Buffer.from(parts[4], "hex");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 function stripPassword(user: UserRecord): PublicUser {
   const { passwordHash: _ignored, ...pub } = user;
   return pub;
@@ -249,12 +338,13 @@ export class PlatformStore {
         const raw = fs.readFileSync(this.storePath, "utf-8");
         const parsed = JSON.parse(raw) as Partial<PersistedDatabase>;
         return {
-          version: parsed.version ?? 1,
+          version: parsed.version ?? 2,
           jwtSecret: parsed.jwtSecret || crypto.randomBytes(32).toString("hex"),
           users: Array.isArray(parsed.users) ? parsed.users : [],
           apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
           usageLogs: Array.isArray(parsed.usageLogs) ? parsed.usageLogs : [],
-          transactions: Array.isArray(parsed.transactions) ? parsed.transactions : []
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+          customServers: Array.isArray(parsed.customServers) ? parsed.customServers : []
         };
       } catch (err) {
         logger.warn("PlatformStore", "Failed to parse existing store file, initializing fresh store", {
@@ -265,12 +355,13 @@ export class PlatformStore {
     }
 
     const fresh: PersistedDatabase = {
-      version: 1,
+      version: 2,
       jwtSecret: crypto.randomBytes(32).toString("hex"),
       users: [],
       apiKeys: [],
       usageLogs: [],
-      transactions: []
+      transactions: [],
+      customServers: []
     };
     this.persistDb(fresh);
     return fresh;
@@ -475,14 +566,18 @@ export class PlatformStore {
     return u ? stripPassword(u) : null;
   }
 
-  listAllUsers(): Array<PublicUser & { activeKeyCount: number; totalKeyCount: number }> {
+  listAllUsers(): Array<
+    PublicUser & { activeKeyCount: number; totalKeyCount: number; customServerCount: number }
+  > {
     return this.db.users
       .map((u) => {
         const userKeys = this.db.apiKeys.filter((k) => k.userId === u.id);
+        const userServers = this.db.customServers.filter((s) => s.ownerUserId === u.id);
         return {
           ...stripPassword(u),
           activeKeyCount: userKeys.filter((k) => k.status === "active").length,
-          totalKeyCount: userKeys.length
+          totalKeyCount: userKeys.length,
+          customServerCount: userServers.length
         };
       })
       .sort((a, b) => b.totalRequests - a.totalRequests || a.createdAt.localeCompare(b.createdAt));
@@ -918,6 +1013,7 @@ export class PlatformStore {
         activeUsers: users.filter((u) => u.status === "active").length,
         activeApiKeys: activeKeys,
         totalApiKeys: this.db.apiKeys.length,
+        totalCustomServers: this.db.customServers.length,
         totalBalanceYuan,
         totalLifetimeSpentYuan,
         totalLifetimeRequests,
@@ -925,5 +1021,585 @@ export class PlatformStore {
       },
       monthlySummary: summary
     };
+  }
+
+  // =========================================================================
+  // User-Isolated Custom MCP Server Registry (stdio & http, Bearer & OAuth)
+  // =========================================================================
+
+  private getCredentialKey(): Buffer {
+    const seed = process.env.CREDENTIAL_ENCRYPTION_KEY?.trim() || this.getJwtSecret();
+    return deriveCipherKey(seed);
+  }
+
+  private encryptAuthConfig(auth: CustomServerAuthConfig): CustomServerAuthConfig {
+    const key = this.getCredentialKey();
+    const copy: CustomServerAuthConfig = {
+      type: auth.type,
+      bearerHeaderName: auth.bearerHeaderName,
+      bearerPrefix: auth.bearerPrefix,
+      bearerEnvVar: auth.bearerEnvVar
+    };
+    if (auth.bearerToken) {
+      copy.bearerToken = encryptSecret(auth.bearerToken, key);
+    }
+    if (auth.oauth) {
+      copy.oauth = {
+        grantType: auth.oauth.grantType,
+        authorizationUrl: auth.oauth.authorizationUrl,
+        tokenUrl: auth.oauth.tokenUrl,
+        clientId: auth.oauth.clientId,
+        clientSecret: encryptSecret(auth.oauth.clientSecret, key),
+        scope: auth.oauth.scope,
+        audience: auth.oauth.audience,
+        redirectUri: auth.oauth.redirectUri,
+        accessToken: encryptSecret(auth.oauth.accessToken, key),
+        refreshToken: encryptSecret(auth.oauth.refreshToken, key),
+        tokenType: auth.oauth.tokenType,
+        expiresAt: auth.oauth.expiresAt ?? null,
+        oauthEnvVar: auth.oauth.oauthEnvVar
+      };
+    }
+    return copy;
+  }
+
+  private decryptServerRecord(raw: CustomMcpServerRecord): CustomMcpServerRecord {
+    const key = this.getCredentialKey();
+    const decryptMap = (m?: Record<string, string>): Record<string, string> | undefined => {
+      if (!m) return undefined;
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(m)) {
+        out[k] = decryptSecret(v, key) ?? "";
+      }
+      return out;
+    };
+
+    return {
+      ...raw,
+      args: raw.args ? [...raw.args] : undefined,
+      env: decryptMap(raw.env),
+      headers: decryptMap(raw.headers),
+      cachedTools: raw.cachedTools.map((t) => ({ ...t })),
+      auth: {
+        type: raw.auth.type,
+        bearerToken: decryptSecret(raw.auth.bearerToken, key),
+        bearerHeaderName: raw.auth.bearerHeaderName,
+        bearerPrefix: raw.auth.bearerPrefix,
+        bearerEnvVar: raw.auth.bearerEnvVar,
+        oauth: raw.auth.oauth
+          ? {
+              ...raw.auth.oauth,
+              clientSecret: decryptSecret(raw.auth.oauth.clientSecret, key),
+              accessToken: decryptSecret(raw.auth.oauth.accessToken, key),
+              refreshToken: decryptSecret(raw.auth.oauth.refreshToken, key)
+            }
+          : undefined
+      }
+    };
+  }
+
+  private encryptRecordMap(m?: Record<string, string>): Record<string, string> | undefined {
+    if (!m) return undefined;
+    const key = this.getCredentialKey();
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(m)) {
+      const cleanK = k.trim();
+      if (!cleanK) continue;
+      out[cleanK] = SENSITIVE_KEY_RE.test(cleanK) ? (encryptSecret(v, key) ?? "") : v;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
+  sanitizeCustomServer(raw: CustomMcpServerRecord): PublicCustomMcpServer {
+    const dec = this.decryptServerRecord(raw);
+    let oauthPublic: PublicCustomMcpServer["auth"]["oauth"];
+    if (dec.auth.oauth) {
+      const oa = dec.auth.oauth;
+      let status: OAuthConnectionStatus = "unconfigured";
+      const configured = Boolean(
+        oa.tokenUrl && oa.clientId && (oa.grantType === "client_credentials" ? oa.clientSecret : oa.authorizationUrl)
+      );
+      if (configured) {
+        if (oa.accessToken) {
+          const expMs = oa.expiresAt ? Date.parse(oa.expiresAt) : null;
+          status = expMs !== null && Number.isFinite(expMs) && expMs <= Date.now() ? "expired" : "connected";
+        } else {
+          status = "needs_auth";
+        }
+      }
+      oauthPublic = {
+        grantType: oa.grantType,
+        authorizationUrl: oa.authorizationUrl,
+        tokenUrl: oa.tokenUrl,
+        clientId: oa.clientId,
+        hasClientSecret: Boolean(oa.clientSecret),
+        scope: oa.scope,
+        audience: oa.audience,
+        redirectUri: oa.redirectUri,
+        oauthEnvVar: oa.oauthEnvVar,
+        status,
+        hasRefreshToken: Boolean(oa.refreshToken),
+        expiresAt: oa.expiresAt ?? null
+      };
+    }
+
+    return {
+      id: dec.id,
+      ownerUserId: dec.ownerUserId,
+      slug: dec.slug,
+      name: dec.name,
+      description: dec.description,
+      domain: dec.domain,
+      transport: dec.transport,
+      enabled: dec.enabled,
+      command: dec.command,
+      args: dec.args,
+      cwd: dec.cwd,
+      env: maskRecordValues(dec.env),
+      idleTtlMs: dec.idleTtlMs,
+      url: dec.url,
+      httpProtocol: dec.httpProtocol,
+      headers: maskRecordValues(dec.headers),
+      auth: {
+        type: dec.auth.type,
+        hasBearerToken: Boolean(dec.auth.bearerToken),
+        bearerTokenMasked: maskSecretValue(dec.auth.bearerToken),
+        bearerHeaderName: dec.auth.bearerHeaderName,
+        bearerPrefix: dec.auth.bearerPrefix,
+        bearerEnvVar: dec.auth.bearerEnvVar,
+        oauth: oauthPublic
+      },
+      toolCount: dec.cachedTools.length,
+      tools: dec.cachedTools.map((t) => ({
+        toolId: `${dec.slug}__${t.name}`,
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema
+      })),
+      lastSyncAt: dec.lastSyncAt,
+      lastError: dec.lastError,
+      callCount: dec.callCount,
+      createdAt: dec.createdAt,
+      updatedAt: dec.updatedAt
+    };
+  }
+
+  private validateAndNormalizeAuth(
+    inputAuth: CustomServerAuthConfig | undefined,
+    existing?: CustomServerAuthConfig
+  ): CustomServerAuthConfig {
+    const type = inputAuth?.type ?? existing?.type ?? "none";
+    if (type !== "none" && type !== "bearer" && type !== "oauth") {
+      throw new Error("auth.type 必须为 none、bearer 或 oauth");
+    }
+
+    if (type === "none") {
+      return { type: "none" };
+    }
+
+    if (type === "bearer") {
+      const token =
+        inputAuth?.bearerToken !== undefined && inputAuth.bearerToken.trim() !== ""
+          ? inputAuth.bearerToken.trim()
+          : existing?.bearerToken;
+      if (!token) {
+        throw new Error("Bearer 鉴权模式必须填写 Bearer Token");
+      }
+      return {
+        type: "bearer",
+        bearerToken: token,
+        bearerHeaderName: inputAuth?.bearerHeaderName?.trim() || existing?.bearerHeaderName || "Authorization",
+        bearerPrefix:
+          inputAuth?.bearerPrefix !== undefined
+            ? inputAuth.bearerPrefix.trim()
+            : (existing?.bearerPrefix ?? "Bearer"),
+        bearerEnvVar: inputAuth?.bearerEnvVar?.trim() || existing?.bearerEnvVar || "MCP_BEARER_TOKEN"
+      };
+    }
+
+    // OAuth 2.0 / 2.1
+    const inOa = inputAuth?.oauth;
+    const prevOa = existing?.oauth;
+    const grantType = inOa?.grantType ?? prevOa?.grantType ?? "authorization_code";
+    if (grantType !== "authorization_code" && grantType !== "client_credentials") {
+      throw new Error("OAuth grantType 必须为 authorization_code 或 client_credentials");
+    }
+
+    const tokenUrl = inOa?.tokenUrl?.trim() ?? prevOa?.tokenUrl ?? "";
+    const authorizationUrl = inOa?.authorizationUrl?.trim() ?? prevOa?.authorizationUrl ?? "";
+    const clientId = inOa?.clientId?.trim() ?? prevOa?.clientId ?? "";
+    const clientSecret =
+      inOa?.clientSecret !== undefined && inOa.clientSecret.trim() !== ""
+        ? inOa.clientSecret.trim()
+        : prevOa?.clientSecret;
+
+    if (tokenUrl) {
+      try {
+        new URL(tokenUrl);
+      } catch {
+        throw new Error("OAuth Token URL 格式不正确");
+      }
+    }
+    if (authorizationUrl) {
+      try {
+        new URL(authorizationUrl);
+      } catch {
+        throw new Error("OAuth Authorization URL 格式不正确");
+      }
+    }
+
+    return {
+      type: "oauth",
+      oauth: {
+        grantType,
+        authorizationUrl: authorizationUrl || undefined,
+        tokenUrl: tokenUrl || undefined,
+        clientId: clientId || undefined,
+        clientSecret,
+        scope: inOa?.scope !== undefined ? inOa.scope.trim() || undefined : prevOa?.scope,
+        audience: inOa?.audience !== undefined ? inOa.audience.trim() || undefined : prevOa?.audience,
+        redirectUri: inOa?.redirectUri !== undefined ? inOa.redirectUri.trim() || undefined : prevOa?.redirectUri,
+        oauthEnvVar: inOa?.oauthEnvVar?.trim() || prevOa?.oauthEnvVar || "MCP_OAUTH_ACCESS_TOKEN",
+        accessToken: prevOa?.accessToken,
+        refreshToken: prevOa?.refreshToken,
+        tokenType: prevOa?.tokenType,
+        expiresAt: prevOa?.expiresAt ?? null
+      }
+    };
+  }
+
+  listCustomServersForUser(userId: string): PublicCustomMcpServer[] {
+    return this.db.customServers
+      .filter((s) => s.ownerUserId === userId)
+      .map((s) => this.sanitizeCustomServer(s));
+  }
+
+  getInternalCustomServersForUser(userId: string): CustomMcpServerRecord[] {
+    return this.db.customServers
+      .filter((s) => s.ownerUserId === userId)
+      .map((s) => this.decryptServerRecord(s));
+  }
+
+  getAllInternalCustomServers(): CustomMcpServerRecord[] {
+    return this.db.customServers.map((s) => this.decryptServerRecord(s));
+  }
+
+  getInternalCustomServerById(serverId: string, ownerUserId: string): CustomMcpServerRecord | null {
+    const found = this.db.customServers.find((s) => s.id === serverId && s.ownerUserId === ownerUserId);
+    return found ? this.decryptServerRecord(found) : null;
+  }
+
+  listAllCustomServersForAdmin(): Array<PublicCustomMcpServer & { ownerUsername: string }> {
+    return this.db.customServers.map((s) => {
+      const owner = this.usersById.get(s.ownerUserId);
+      return {
+        ...this.sanitizeCustomServer(s),
+        ownerUsername: owner?.username ?? "unknown"
+      };
+    });
+  }
+
+  createCustomServer(
+    ownerUserId: string,
+    input: {
+      name: string;
+      slug?: string;
+      description?: string;
+      domain?: OpcDomain;
+      transport: CustomServerTransport;
+      enabled?: boolean;
+      command?: string;
+      args?: string[];
+      cwd?: string;
+      env?: Record<string, string>;
+      idleTtlMs?: number;
+      url?: string;
+      httpProtocol?: "streamable-http" | "sse";
+      headers?: Record<string, string>;
+      auth?: CustomServerAuthConfig;
+    }
+  ): CustomMcpServerRecord {
+    if (!this.usersById.has(ownerUserId)) {
+      throw new Error("用户不存在");
+    }
+    const existingForUser = this.db.customServers.filter((s) => s.ownerUserId === ownerUserId);
+    if (existingForUser.length >= 20) {
+      throw new Error("单个账户最多托管 20 个自定义 MCP 服务");
+    }
+
+    const name = input.name.trim();
+    if (!name || name.length > 64) {
+      throw new Error("服务名称需在 1~64 字符之间");
+    }
+
+    let slug = normalizeSlug(input.slug || name);
+    if (!slug || slug.length < 2) {
+      slug = `srv_${crypto.randomBytes(3).toString("hex")}`;
+    }
+    if (RESERVED_BUILTIN_SLUGS.has(slug)) {
+      if (input.slug?.trim()) {
+        throw new Error(`工具前缀 "${slug}" 与内置工具库冲突，请改用其他前缀（如 my_${slug}）`);
+      }
+      slug = `my_${slug}`.slice(0, 32);
+    }
+    if (existingForUser.some((s) => s.slug === slug)) {
+      if (input.slug?.trim()) {
+        throw new Error(`您的账户下已存在前缀为 "${slug}" 的托管服务，请更换前缀`);
+      }
+      slug = `${slug.slice(0, 26)}_${crypto.randomBytes(2).toString("hex")}`;
+    }
+
+    const transport = input.transport;
+    if (transport !== "stdio" && transport !== "http") {
+      throw new Error("transport 必须为 stdio 或 http");
+    }
+
+    let command: string | undefined;
+    let args: string[] | undefined;
+    let cwd: string | undefined;
+    let url: string | undefined;
+
+    if (transport === "stdio") {
+      command = input.command?.trim();
+      if (!command) throw new Error("stdio 托管模式必须填写启动命令 (command)");
+      args = Array.isArray(input.args) ? input.args.map((a) => String(a)) : [];
+      cwd = input.cwd?.trim() || undefined;
+    } else {
+      url = input.url?.trim();
+      if (!url) throw new Error("http 托管模式必须填写 MCP 端点 URL");
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "http:" && u.protocol !== "https:") {
+          throw new Error("HTTP 端点仅支持 http:// 或 https:// 协议");
+        }
+      } catch (err) {
+        throw new Error(err instanceof Error ? err.message : "MCP 端点 URL 格式不正确");
+      }
+    }
+
+    const validatedAuth = this.validateAndNormalizeAuth(input.auth);
+    const now = new Date().toISOString();
+    const idleTtlMs = Math.max(10_000, Math.min(30 * 60_000, Number(input.idleTtlMs) || 300_000));
+
+    const record: CustomMcpServerRecord = {
+      id: `usv_${crypto.randomBytes(6).toString("hex")}`,
+      ownerUserId,
+      slug,
+      name,
+      description: input.description?.trim() || `${transport.toUpperCase()} 自定义托管 MCP 服务`,
+      domain: input.domain ?? "dev",
+      transport,
+      enabled: input.enabled !== false,
+      command,
+      args,
+      cwd,
+      env: this.encryptRecordMap(input.env),
+      idleTtlMs,
+      url,
+      httpProtocol: transport === "http" ? (input.httpProtocol ?? "streamable-http") : undefined,
+      headers: this.encryptRecordMap(input.headers),
+      auth: this.encryptAuthConfig(validatedAuth),
+      cachedTools: [],
+      lastSyncAt: null,
+      lastError: null,
+      callCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.db.customServers.unshift(record);
+    this.persistDb();
+    return this.decryptServerRecord(record);
+  }
+
+  updateCustomServer(
+    serverId: string,
+    ownerUserId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      domain?: OpcDomain;
+      enabled?: boolean;
+      command?: string;
+      args?: string[];
+      cwd?: string;
+      env?: Record<string, string>;
+      idleTtlMs?: number;
+      url?: string;
+      httpProtocol?: "streamable-http" | "sse";
+      headers?: Record<string, string>;
+      auth?: CustomServerAuthConfig;
+    }
+  ): CustomMcpServerRecord {
+    const idx = this.db.customServers.findIndex((s) => s.id === serverId && s.ownerUserId === ownerUserId);
+    if (idx === -1) {
+      throw new Error("未找到对应的自定义 MCP 服务或无权限修改");
+    }
+
+    const current = this.decryptServerRecord(this.db.customServers[idx]);
+    const nextName = patch.name !== undefined ? patch.name.trim() : current.name;
+    if (!nextName || nextName.length > 64) {
+      throw new Error("服务名称需在 1~64 字符之间");
+    }
+
+    let nextCommand = current.command;
+    let nextArgs = current.args;
+    let nextCwd = current.cwd;
+    let nextUrl = current.url;
+    let nextHttpProtocol = current.httpProtocol;
+
+    if (current.transport === "stdio") {
+      if (patch.command !== undefined) {
+        if (!patch.command.trim()) throw new Error("command 不能为空");
+        nextCommand = patch.command.trim();
+      }
+      if (patch.args !== undefined) {
+        nextArgs = patch.args.map((a) => String(a));
+      }
+      if (patch.cwd !== undefined) {
+        nextCwd = patch.cwd.trim() || undefined;
+      }
+    } else {
+      if (patch.url !== undefined) {
+        const cleanUrl = patch.url.trim();
+        try {
+          const u = new URL(cleanUrl);
+          if (u.protocol !== "http:" && u.protocol !== "https:") {
+            throw new Error("仅支持 http:// 或 https://");
+          }
+        } catch {
+          throw new Error("MCP 端点 URL 格式不正确");
+        }
+        nextUrl = cleanUrl;
+      }
+      if (patch.httpProtocol !== undefined) {
+        nextHttpProtocol = patch.httpProtocol;
+      }
+    }
+
+    // Merge env / headers while preserving masked placeholder values ("••••••••")
+    const mergeMap = (
+      prev: Record<string, string> | undefined,
+      incoming: Record<string, string> | undefined
+    ): Record<string, string> | undefined => {
+      if (incoming === undefined) return prev;
+      const merged: Record<string, string> = {};
+      for (const [k, v] of Object.entries(incoming)) {
+        const cleanK = k.trim();
+        if (!cleanK) continue;
+        if (v === "••••••••" && prev && prev[cleanK] !== undefined) {
+          merged[cleanK] = prev[cleanK];
+        } else {
+          merged[cleanK] = v;
+        }
+      }
+      return merged;
+    };
+
+    const nextAuth = patch.auth
+      ? this.validateAndNormalizeAuth(patch.auth, current.auth)
+      : current.auth;
+
+    const updatedRaw: CustomMcpServerRecord = {
+      ...this.db.customServers[idx],
+      name: nextName,
+      description: patch.description !== undefined ? patch.description.trim() : current.description,
+      domain: patch.domain ?? current.domain,
+      enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      command: nextCommand,
+      args: nextArgs,
+      cwd: nextCwd,
+      env: this.encryptRecordMap(mergeMap(current.env, patch.env)),
+      idleTtlMs:
+        patch.idleTtlMs !== undefined
+          ? Math.max(10_000, Math.min(30 * 60_000, Number(patch.idleTtlMs) || 300_000))
+          : current.idleTtlMs,
+      url: nextUrl,
+      httpProtocol: nextHttpProtocol,
+      headers: this.encryptRecordMap(mergeMap(current.headers, patch.headers)),
+      auth: this.encryptAuthConfig(nextAuth),
+      updatedAt: new Date().toISOString()
+    };
+
+    this.db.customServers[idx] = updatedRaw;
+    this.persistDb();
+    return this.decryptServerRecord(updatedRaw);
+  }
+
+  deleteCustomServer(serverId: string, requesterUserId: string, isAdmin: boolean): CustomMcpServerRecord {
+    const idx = this.db.customServers.findIndex((s) => s.id === serverId);
+    if (idx === -1) {
+      throw new Error("自定义 MCP 服务不存在");
+    }
+    const target = this.db.customServers[idx];
+    if (!isAdmin && target.ownerUserId !== requesterUserId) {
+      throw new Error("无权删除其他用户的自定义 MCP 服务");
+    }
+    const [removed] = this.db.customServers.splice(idx, 1);
+    this.persistDb();
+    return this.decryptServerRecord(removed);
+  }
+
+  updateCustomServerSyncResult(
+    serverId: string,
+    ownerUserId: string,
+    result: {
+      cachedTools?: ConfiguredCachedTool[];
+      lastSyncAt?: string;
+      lastError: string | null;
+    }
+  ): CustomMcpServerRecord | null {
+    const target = this.db.customServers.find((s) => s.id === serverId && s.ownerUserId === ownerUserId);
+    if (!target) return null;
+    if (result.cachedTools !== undefined) {
+      target.cachedTools = result.cachedTools;
+    }
+    if (result.lastSyncAt !== undefined) {
+      target.lastSyncAt = result.lastSyncAt;
+    }
+    target.lastError = result.lastError;
+    target.updatedAt = new Date().toISOString();
+    this.persistDb();
+    return this.decryptServerRecord(target);
+  }
+
+  updateCustomServerOAuthTokens(
+    serverId: string,
+    ownerUserId: string,
+    tokens: {
+      accessToken: string | undefined;
+      refreshToken?: string | undefined;
+      tokenType?: string;
+      expiresAt: string | null;
+    } | null
+  ): CustomMcpServerRecord | null {
+    const target = this.db.customServers.find((s) => s.id === serverId && s.ownerUserId === ownerUserId);
+    if (!target || !target.auth.oauth) return null;
+
+    const key = this.getCredentialKey();
+    if (tokens === null) {
+      target.auth.oauth.accessToken = undefined;
+      target.auth.oauth.refreshToken = undefined;
+      target.auth.oauth.expiresAt = null;
+    } else {
+      target.auth.oauth.accessToken = encryptSecret(tokens.accessToken, key);
+      if (tokens.refreshToken !== undefined) {
+        target.auth.oauth.refreshToken = encryptSecret(tokens.refreshToken, key);
+      }
+      if (tokens.tokenType) {
+        target.auth.oauth.tokenType = tokens.tokenType;
+      }
+      target.auth.oauth.expiresAt = tokens.expiresAt;
+    }
+    target.updatedAt = new Date().toISOString();
+    this.persistDb();
+    return this.decryptServerRecord(target);
+  }
+
+  incrementCustomServerCallCount(serverId: string, ownerUserId: string): void {
+    const target = this.db.customServers.find((s) => s.id === serverId && s.ownerUserId === ownerUserId);
+    if (!target) return;
+    target.callCount += 1;
+    this.persistDb();
   }
 }

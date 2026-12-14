@@ -57,8 +57,10 @@ export class SchemaDistiller {
    * prioritizing high-density Chinese summary).
    */
   generateL1Summary(tool: ToolDefinition): string {
-    const cached = this.l1SummaryCache.get(tool.toolId);
-    if (cached) return cached;
+    if (!tool.isCustom) {
+      const cached = this.l1SummaryCache.get(tool.toolId);
+      if (cached) return cached;
+    }
 
     let summary = (tool.summaryZh || tool.description || "").trim();
     summary = summary.replace(/\s+/g, " ");
@@ -70,7 +72,9 @@ export class SchemaDistiller {
     if (summary.length > 54) {
       summary = `${summary.slice(0, 52)}…`;
     }
-    this.l1SummaryCache.set(tool.toolId, summary);
+    if (!tool.isCustom) {
+      this.l1SummaryCache.set(tool.toolId, summary);
+    }
     return summary;
   }
 
@@ -79,8 +83,10 @@ export class SchemaDistiller {
    * e.g. shop__approve_refund(order_id: string, amount_yuan: number, reason_code: "quality" | "7days" | "damaged", notify_buyer?: boolean)
    */
   distillSignature(tool: ToolDefinition): string {
-    const cached = this.signatureCache.get(tool.toolId);
-    if (cached) return cached;
+    if (!tool.isCustom) {
+      const cached = this.signatureCache.get(tool.toolId);
+      if (cached) return cached;
+    }
 
     const props = tool.inputSchema.properties ?? {};
     const reqSet = new Set(tool.inputSchema.required ?? []);
@@ -110,7 +116,9 @@ export class SchemaDistiller {
     }
 
     const sig = `${tool.toolId}(${paramParts.join(", ")})`;
-    this.signatureCache.set(tool.toolId, sig);
+    if (!tool.isCustom) {
+      this.signatureCache.set(tool.toolId, sig);
+    }
     return sig;
   }
 

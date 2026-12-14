@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import express from "express";
 import { getProjectRoot, loadRouterConfig } from "../src/config/loadConfig.js";
 import { countTokens } from "../src/optimizer/tokenLedger.js";
 import { createHttpGatewayServer } from "../src/server/httpServer.js";
@@ -99,7 +105,7 @@ async function main(): Promise<void> {
   const config = loadRouterConfig();
 
   console.log("=================================================================");
-  console.log(" LiteMCP-Router 9-Gate Full-Stack Acceptance Verification Suite");
+  console.log(" LiteMCP-Router 10-Gate Full-Stack Acceptance Verification Suite");
   console.log("=================================================================\n");
 
   // -------------------------------------------------------------------------
@@ -712,6 +718,474 @@ async function main(): Promise<void> {
       assert.equal(zeroBalRes.status, 402, "Zero-balance account must receive 402 Payment Required on /mcp");
 
       return `Alice billed ¥${aliceUsage.totals.costYuan.toFixed(5)} (${aliceUsage.totals.requests} calls, bal ¥${aliceUsage.user.balanceYuan.toFixed(4)}); Bob isolated (0 leaks, 403 on admin & cross-key); revoked key->401; admin top-up/suspend->403; zero-balance->402`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 10: User-Isolated Custom MCP Hosting (stdio + HTTP + Bearer + OAuth 2.0 PKCE & M2M)
+    // -----------------------------------------------------------------------
+    await runGate("Gate 10: 用户隔离自定义 MCP 托管闭环 (stdio/HTTP + Bearer/OAuth 2.0)", async () => {
+      // Helper to spin up a real Streamable HTTP MCP server guarded by a custom auth verifier
+      const startMockRemoteMcpServer = async (opts: {
+        verifyAuth: (authHeader: string | undefined) => boolean;
+        toolName: string;
+        toolDesc: string;
+        onExtraRoutes?: (app: express.Express, getOrigin: () => string) => void;
+      }): Promise<{ url: string; origin: string; close: () => Promise<void> }> => {
+        const mockApp = express();
+        mockApp.use(express.json());
+        mockApp.use(express.urlencoded({ extended: false }));
+
+        let resolvedOrigin = "";
+        opts.onExtraRoutes?.(mockApp, () => resolvedOrigin);
+
+        const sessions = new Map<string, StreamableHTTPServerTransport>();
+        mockApp.post("/mcp", async (req, res) => {
+          if (!opts.verifyAuth(req.header("authorization"))) {
+            res.status(401).json({ error: "unauthorized_downstream" });
+            return;
+          }
+          const sid = req.header("mcp-session-id");
+          if (sid && sessions.has(sid)) {
+            await sessions.get(sid)!.handleRequest(req, res, req.body);
+            return;
+          }
+          const srv = new Server(
+            { name: `mock-${opts.toolName}`, version: "1.0.0" },
+            { capabilities: { tools: {} } }
+          );
+          srv.setRequestHandler(ListToolsRequestSchema, async () => ({
+            tools: [
+              {
+                name: opts.toolName,
+                description: opts.toolDesc,
+                inputSchema: {
+                  type: "object",
+                  properties: {
+                    input_val: { type: "string", description: "测试输入值" }
+                  },
+                  required: ["input_val"]
+                }
+              }
+            ]
+          }));
+          srv.setRequestHandler(CallToolRequestSchema, async (callReq) => {
+            const inputVal = String((callReq.params.arguments as { input_val?: string })?.input_val ?? "");
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    ok: true,
+                    servedBy: opts.toolName,
+                    echoed: inputVal
+                  })
+                }
+              ]
+            };
+          });
+          const newSid = crypto.randomUUID();
+          const tr = new StreamableHTTPServerTransport({
+            sessionIdGenerator: () => newSid,
+            onsessioninitialized: (id) => {
+              sessions.set(id, tr);
+            }
+          });
+          await srv.connect(tr);
+          await tr.handleRequest(req, res, req.body);
+        });
+
+        const server = await new Promise<http.Server>((resolve) => {
+          const s = mockApp.listen(0, "127.0.0.1", () => resolve(s));
+        });
+        const addr = server.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        resolvedOrigin = `http://127.0.0.1:${port}`;
+        return {
+          origin: resolvedOrigin,
+          url: `${resolvedOrigin}/mcp`,
+          close: async () => {
+            for (const tr of sessions.values()) await tr.close().catch(() => {});
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+          }
+        };
+      };
+
+      // 1. Real Bearer-protected downstream HTTP MCP server
+      const bearerExpected = "bearer_http_secret_42";
+      const bearerMock = await startMockRemoteMcpServer({
+        verifyAuth: (h) => h === `Bearer ${bearerExpected}`,
+        toolName: "compute_private_margin",
+        toolDesc: "计算私有渠道毛利率与分佣明细 Compute private channel margin"
+      });
+
+      // 2. Real OAuth 2.0 (RFC 9728/8414 discovery + Client Credentials + Auth Code PKCE S256 + Refresh) MCP server
+      const validOAuthTokens = new Set<string>();
+      const issuedAuthCodes = new Map<string, { codeChallenge: string; clientId: string }>();
+      const validRefreshTokens = new Set<string>();
+      const oauthClientId = "cid_litemcp_test";
+      const oauthClientSecret = "csec_litemcp_topsecret";
+
+      const oauthMock = await startMockRemoteMcpServer({
+        verifyAuth: (h) => Boolean(h && h.startsWith("Bearer ") && validOAuthTokens.has(h.slice(7))),
+        toolName: "query_private_crm",
+        toolDesc: "查询企业私有客户关系CRM线索档案 Query private CRM leads via OAuth",
+        onExtraRoutes: (mockApp, getOrigin) => {
+          mockApp.get("/.well-known/oauth-protected-resource", (_req, res) => {
+            res.json({
+              resource: `${getOrigin()}/mcp`,
+              authorization_servers: [getOrigin()]
+            });
+          });
+          mockApp.get("/.well-known/oauth-authorization-server", (_req, res) => {
+            res.json({
+              issuer: getOrigin(),
+              authorization_endpoint: `${getOrigin()}/oauth/authorize`,
+              token_endpoint: `${getOrigin()}/oauth/token`,
+              scopes_supported: ["mcp:read", "crm:query"]
+            });
+          });
+          mockApp.post("/oauth/token", (req, res) => {
+            const grantType = String(req.body.grant_type ?? "");
+            if (grantType === "client_credentials") {
+              if (req.body.client_id !== oauthClientId || req.body.client_secret !== oauthClientSecret) {
+                res.status(401).json({ error: "invalid_client" });
+                return;
+              }
+              const tok = `oa_m2m_${crypto.randomBytes(10).toString("hex")}`;
+              validOAuthTokens.add(tok);
+              res.json({ access_token: tok, token_type: "Bearer", expires_in: 3600 });
+              return;
+            }
+            if (grantType === "authorization_code") {
+              const code = String(req.body.code ?? "");
+              const verifier = String(req.body.code_verifier ?? "");
+              const entry = issuedAuthCodes.get(code);
+              if (!entry || entry.clientId !== String(req.body.client_id ?? "")) {
+                res.status(400).json({ error: "invalid_grant" });
+                return;
+              }
+              const expectedChallenge = crypto
+                .createHash("sha256")
+                .update(verifier)
+                .digest("base64")
+                .replace(/\+/g, "-")
+                .replace(/\//g, "_")
+                .replace(/=+$/g, "");
+              if (expectedChallenge !== entry.codeChallenge) {
+                res.status(400).json({ error: "invalid_pkce_verifier" });
+                return;
+              }
+              issuedAuthCodes.delete(code);
+              const tok = `oa_pkce_${crypto.randomBytes(10).toString("hex")}`;
+              const ref = `oa_ref_${crypto.randomBytes(10).toString("hex")}`;
+              validOAuthTokens.add(tok);
+              validRefreshTokens.add(ref);
+              res.json({ access_token: tok, refresh_token: ref, token_type: "Bearer", expires_in: 3600 });
+              return;
+            }
+            if (grantType === "refresh_token") {
+              const ref = String(req.body.refresh_token ?? "");
+              if (!validRefreshTokens.has(ref)) {
+                res.status(400).json({ error: "invalid_refresh_token" });
+                return;
+              }
+              const tok = `oa_refreshed_${crypto.randomBytes(10).toString("hex")}`;
+              validOAuthTokens.add(tok);
+              res.json({ access_token: tok, refresh_token: ref, token_type: "Bearer", expires_in: 3600 });
+              return;
+            }
+            res.status(400).json({ error: "unsupported_grant_type" });
+          });
+        }
+      });
+
+      try {
+        // Register two isolated fresh users: Carol (hosts custom servers) & Dave (must NOT see/call them)
+        const regCarol = await fetch(`${baseUrl}/api/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: "carol_host", password: "password123", displayName: "Carol" })
+        });
+        assert.equal(regCarol.status, 201);
+        const carolJwt = ((await regCarol.json()) as { token: string }).token;
+        const carolHdrs = { "Content-Type": "application/json", Authorization: `Bearer ${carolJwt}` };
+
+        const regDave = await fetch(`${baseUrl}/api/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: "dave_iso", password: "password123", displayName: "Dave" })
+        });
+        assert.equal(regDave.status, 201);
+        const daveJwt = ((await regDave.json()) as { token: string }).token;
+        const daveHdrs = { "Content-Type": "application/json", Authorization: `Bearer ${daveJwt}` };
+
+        const carolKeyRes = await fetch(`${baseUrl}/api/keys`, {
+          method: "POST",
+          headers: carolHdrs,
+          body: JSON.stringify({ name: "Carol MCP Key" })
+        });
+        const carolMcpKey = ((await carolKeyRes.json()) as { secretKey: string }).secretKey;
+
+        const daveKeyRes = await fetch(`${baseUrl}/api/keys`, {
+          method: "POST",
+          headers: daveHdrs,
+          body: JSON.stringify({ name: "Dave MCP Key" })
+        });
+        const daveMcpKey = ((await daveKeyRes.json()) as { secretKey: string }).secretKey;
+
+        // 10A. Carol hosts a private STDIO MCP server with Bearer env injection
+        const stdioCreate = await fetch(`${baseUrl}/api/servers`, {
+          method: "POST",
+          headers: carolHdrs,
+          body: JSON.stringify({
+            name: "Carol Private Echo Stdio",
+            slug: "carol_stdio",
+            transport: "stdio",
+            command: "node",
+            args: ["dist/pool/downstreamEchoServer.js"],
+            auth: { type: "bearer", bearerToken: "tok_stdio_secret_99", bearerEnvVar: "MY_ECHO_TOKEN" },
+            autoSync: true
+          })
+        });
+        assert.equal(stdioCreate.status, 201);
+        const stdioJson = (await stdioCreate.json()) as {
+          syncOk: boolean;
+          server: { id: string; toolCount: number; auth: { hasBearerToken: boolean } };
+        };
+        assert.equal(stdioJson.syncOk, true, "Carol stdio custom server auto-sync must succeed");
+        assert.equal(stdioJson.server.toolCount, 3);
+        assert.equal(stdioJson.server.auth.hasBearerToken, true);
+
+        // 10B. Carol hosts a private HTTP MCP server with Bearer header auth
+        const httpBearerCreate = await fetch(`${baseUrl}/api/servers`, {
+          method: "POST",
+          headers: carolHdrs,
+          body: JSON.stringify({
+            name: "Carol Bearer Margin API",
+            slug: "carol_bearer",
+            transport: "http",
+            url: bearerMock.url,
+            httpProtocol: "streamable-http",
+            auth: { type: "bearer", bearerToken: bearerExpected },
+            autoSync: true
+          })
+        });
+        assert.equal(httpBearerCreate.status, 201);
+        const httpBearerJson = (await httpBearerCreate.json()) as {
+          syncOk: boolean;
+          server: { id: string; toolCount: number };
+        };
+        assert.equal(httpBearerJson.syncOk, true, "HTTP Bearer custom MCP auto-sync must succeed");
+        assert.equal(httpBearerJson.server.toolCount, 1);
+
+        // 10C. Carol hosts a private HTTP MCP server with OAuth 2.0 Client Credentials
+        const oauthM2mCreate = await fetch(`${baseUrl}/api/servers`, {
+          method: "POST",
+          headers: carolHdrs,
+          body: JSON.stringify({
+            name: "Carol OAuth M2M CRM",
+            slug: "carol_oauth_m2m",
+            transport: "http",
+            url: oauthMock.url,
+            auth: {
+              type: "oauth",
+              oauth: {
+                grantType: "client_credentials",
+                tokenUrl: `${oauthMock.origin}/oauth/token`,
+                clientId: oauthClientId,
+                clientSecret: oauthClientSecret,
+                scope: "crm:query"
+              }
+            },
+            autoSync: true
+          })
+        });
+        assert.equal(oauthM2mCreate.status, 201);
+        const oauthM2mJson = (await oauthM2mCreate.json()) as {
+          syncOk: boolean;
+          server: { id: string; toolCount: number; auth: { oauth?: { status: string } } };
+        };
+        assert.equal(oauthM2mJson.syncOk, true, "OAuth 2.0 Client Credentials sync must succeed");
+        assert.equal(oauthM2mJson.server.toolCount, 1);
+        assert.equal(oauthM2mJson.server.auth.oauth?.status, "connected");
+
+        // 10D. Carol tests RFC 9728/8414 OAuth Discovery + Authorization Code + PKCE S256 + Callback + Refresh
+        const discRes = await fetch(`${baseUrl}/api/servers/oauth/discover`, {
+          method: "POST",
+          headers: carolHdrs,
+          body: JSON.stringify({ url: oauthMock.url })
+        });
+        assert.equal(discRes.status, 200);
+        const discJson = (await discRes.json()) as {
+          metadata: { authorizationEndpoint: string; tokenEndpoint: string };
+        };
+        assert.equal(discJson.metadata.authorizationEndpoint, `${oauthMock.origin}/oauth/authorize`);
+        assert.equal(discJson.metadata.tokenEndpoint, `${oauthMock.origin}/oauth/token`);
+
+        const oauthPkceCreate = await fetch(`${baseUrl}/api/servers`, {
+          method: "POST",
+          headers: carolHdrs,
+          body: JSON.stringify({
+            name: "Carol OAuth PKCE CRM",
+            slug: "carol_oauth_pkce",
+            transport: "http",
+            url: oauthMock.url,
+            auth: {
+              type: "oauth",
+              oauth: {
+                grantType: "authorization_code",
+                authorizationUrl: discJson.metadata.authorizationEndpoint,
+                tokenUrl: discJson.metadata.tokenEndpoint,
+                clientId: oauthClientId,
+                clientSecret: oauthClientSecret,
+                scope: "crm:query"
+              }
+            }
+          })
+        });
+        assert.equal(oauthPkceCreate.status, 201);
+        const pkceSrvId = ((await oauthPkceCreate.json()) as { server: { id: string } }).server.id;
+
+        const startRes = await fetch(`${baseUrl}/api/servers/${pkceSrvId}/oauth/start`, {
+          method: "POST",
+          headers: carolHdrs
+        });
+        assert.equal(startRes.status, 200);
+        const startJson = (await startRes.json()) as { authorizeUrl: string; state: string };
+        const authUrlParsed = new URL(startJson.authorizeUrl);
+        assert.equal(authUrlParsed.searchParams.get("code_challenge_method"), "S256");
+        const challenge = authUrlParsed.searchParams.get("code_challenge")!;
+        assert.ok(challenge.length > 20);
+
+        // Simulate upstream OAuth provider redirecting back to /api/oauth/callback with code & state
+        const mockAuthCode = `code_${crypto.randomBytes(8).toString("hex")}`;
+        issuedAuthCodes.set(mockAuthCode, { codeChallenge: challenge, clientId: oauthClientId });
+        const cbRes = await fetch(
+          `${baseUrl}/api/oauth/callback?code=${encodeURIComponent(mockAuthCode)}&state=${encodeURIComponent(startJson.state)}`
+        );
+        assert.equal(cbRes.status, 200);
+        const cbHtml = await cbRes.text();
+        assert.ok(cbHtml.includes("OAuth 授权成功"), `Expected OAuth callback success HTML, got: ${cbHtml}`);
+
+        // Test manual OAuth token refresh
+        const refRes = await fetch(`${baseUrl}/api/servers/${pkceSrvId}/oauth/refresh`, {
+          method: "POST",
+          headers: carolHdrs
+        });
+        assert.equal(refRes.status, 200);
+
+        // 10E. Verify secret masking in GET /api/servers
+        const carolListRes = await fetch(`${baseUrl}/api/servers`, { headers: carolHdrs });
+        const carolListRaw = await carolListRes.text();
+        assert.ok(!carolListRaw.includes(bearerExpected), "Raw Bearer token MUST NEVER be leaked in GET /api/servers");
+        assert.ok(!carolListRaw.includes("tok_stdio_secret_99"), "Raw stdio Bearer token MUST NEVER be leaked");
+        assert.ok(!carolListRaw.includes(oauthClientSecret), "Raw OAuth clientSecret MUST NEVER be leaked");
+        assert.ok(!carolListRaw.includes("oa_m2m_"), "Raw OAuth access_token MUST NEVER be leaked");
+        assert.ok(!carolListRaw.includes("oa_ref_"), "Raw OAuth refresh_token MUST NEVER be leaked");
+
+        // 10F. End-to-end real MCP /mcp search_tools + call_tool for Carol vs strict isolation for Dave!
+        const carolTr = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+          requestInit: { headers: { Authorization: `Bearer ${carolMcpKey}` } }
+        });
+        const carolClient = new Client({ name: "gate10-carol", version: "1.0.0" }, { capabilities: {} });
+        await carolClient.connect(carolTr);
+
+        const daveTr = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+          requestInit: { headers: { Authorization: `Bearer ${daveMcpKey}` } }
+        });
+        const daveClient = new Client({ name: "gate10-dave", version: "1.0.0" }, { capabilities: {} });
+        await daveClient.connect(daveTr);
+
+        try {
+          // Carol discovers & invokes her private Bearer HTTP tool, OAuth M2M tool, OAuth PKCE tool, and stdio tool
+          const carolSearch = await carolClient.callTool({
+            name: "search_tools",
+            arguments: { queries: ["计算私有渠道毛利率 compute_private_margin", "查询企业私有CRM线索 query_private_crm"], top_k: 6 }
+          });
+          const carolSearchText = extractTextContent(carolSearch);
+          assert.ok(
+            carolSearchText.includes("carol_bearer__compute_private_margin"),
+            `Carol search_tools must discover her private Bearer tool: ${carolSearchText}`
+          );
+          assert.ok(
+            carolSearchText.includes("carol_oauth_m2m__query_private_crm") ||
+              carolSearchText.includes("carol_oauth_pkce__query_private_crm"),
+            `Carol search_tools must discover her private OAuth tool: ${carolSearchText}`
+          );
+
+          const callBearer = await carolClient.callTool({
+            name: "call_tool",
+            arguments: { tool_id: "carol_bearer__compute_private_margin", args: { input_val: "margin-ok" } }
+          });
+          assert.notEqual(callBearer.isError, true, extractTextContent(callBearer));
+          assert.equal(JSON.parse(extractTextContent(callBearer)).echoed, "margin-ok");
+
+          const callOAuth = await carolClient.callTool({
+            name: "call_tool",
+            arguments: { tool_id: "carol_oauth_pkce__query_private_crm", args: { input_val: "pkce-crm-ok" } }
+          });
+          assert.notEqual(callOAuth.isError, true, extractTextContent(callOAuth));
+          assert.equal(JSON.parse(extractTextContent(callOAuth)).echoed, "pkce-crm-ok");
+
+          const callStdio = await carolClient.callTool({
+            name: "call_tool",
+            arguments: { tool_id: "carol_stdio__ping_service", args: { message: "carol-stdio-ok" } }
+          });
+          assert.notEqual(callStdio.isError, true, extractTextContent(callStdio));
+          assert.equal(JSON.parse(extractTextContent(callStdio)).echo, "carol-stdio-ok");
+
+          // STRICT ISOLATION CHECKS FOR DAVE:
+          // 1. Dave sees 0 servers in GET /api/servers
+          const daveListRes = await fetch(`${baseUrl}/api/servers`, { headers: daveHdrs });
+          const daveList = (await daveListRes.json()) as { servers: unknown[] };
+          assert.equal(daveList.servers.length, 0, "Dave MUST NOT see Carol's custom hosted servers");
+
+          // 2. Dave's search_tools MUST NOT return any of Carol's custom tools
+          const daveSearch = await daveClient.callTool({
+            name: "search_tools",
+            arguments: { queries: ["carol_bearer compute_private_margin", "carol_oauth_pkce query_private_crm"], top_k: 6 }
+          });
+          const daveSearchText = extractTextContent(daveSearch);
+          assert.ok(
+            !daveSearchText.includes("carol_bearer") &&
+              !daveSearchText.includes("carol_oauth") &&
+              !daveSearchText.includes("carol_stdio"),
+            `Tenant isolation breach! Dave saw Carol's private tools: ${daveSearchText}`
+          );
+
+          // 3. Dave's direct call_tool against Carol's custom tool MUST fail
+          const daveHijackCall = await daveClient.callTool({
+            name: "call_tool",
+            arguments: { tool_id: "carol_bearer__compute_private_margin", args: { input_val: "steal" } }
+          });
+          assert.equal(daveHijackCall.isError, true, "Dave MUST NOT be able to execute Carol's custom tool");
+
+          // 4. Dave cannot sync/delete Carol's custom server via REST API
+          const daveSyncAttempt = await fetch(`${baseUrl}/api/servers/${httpBearerJson.server.id}/sync`, {
+            method: "POST",
+            headers: daveHdrs
+          });
+          assert.ok(
+            daveSyncAttempt.status === 403 || daveSyncAttempt.status === 404,
+            `Expected 403/404 when Dave attempts to sync Carol's server, got ${daveSyncAttempt.status}`
+          );
+          const daveDelAttempt = await fetch(`${baseUrl}/api/servers/${httpBearerJson.server.id}`, {
+            method: "DELETE",
+            headers: daveHdrs
+          });
+          assert.equal(daveDelAttempt.status, 403, "Dave MUST receive 403 when trying to delete Carol's server");
+        } finally {
+          await carolClient.close().catch(() => {});
+          await carolTr.close().catch(() => {});
+          await daveClient.close().catch(() => {});
+          await daveTr.close().catch(() => {});
+        }
+
+        return `Verified Carol's private stdio+Bearer, HTTP+Bearer, OAuth2 ClientCredentials, and OAuth2 Discovery+PKCE S256+Callback+Refresh end-to-end via /mcp; Dave strictly isolated (0 servers, 0 search hits, call_tool blocked, REST 403/404, zero secret leaks)`;
+      } finally {
+        await bearerMock.close();
+        await oauthMock.close();
+      }
     });
   } finally {
     await httpHandle.close();

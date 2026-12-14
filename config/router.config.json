@@ -140,44 +140,44 @@
   "rolePacks": [
     {
       "id": "dev",
-      "name": "独立全栈研发包",
-      "track": "赛道一：AI工具与基础技术",
-      "description": "覆盖代码托管、数据库运维、云原生发布与线上告警排障的独立全栈 OPC 工具集",
+      "name": "全栈研发与云运维",
+      "track": "研发运维",
+      "description": "覆盖代码托管、数据库运维、云原生发布、线上告警排障与本地诊断的常用研发工具集",
       "servers": ["github-mcp", "postgres-mcp", "cloud-ops-mcp", "sentry-monitor-mcp", "local-echo-mcp"]
     },
     {
       "id": "manufacturing",
-      "name": "智能制造与工业运维包",
-      "track": "赛道二：智能制造与工业互联网",
-      "description": "覆盖产线 MES 排产、IoT PLC 设备巡检与工业质检视觉缺陷分析的轻量工厂工具集",
+      "name": "智能制造与工业物联网",
+      "track": "工业运维",
+      "description": "覆盖产线 MES 排产、IoT PLC 设备巡检与工业质检视觉缺陷分析工具集",
       "servers": ["mes-production-mcp", "iot-plc-inspect-mcp", "quality-vision-mcp"]
     },
     {
       "id": "agriculture",
-      "name": "智慧农业与溯源营销包",
-      "track": "赛道三：智慧农业与乡村振兴",
-      "description": "覆盖大棚温湿度/灌溉传感联动与农产品区块溯源品控的现代新农人 OPC 工具集",
+      "name": "智慧农业与品控溯源",
+      "track": "农业供应链",
+      "description": "覆盖大棚温湿度/灌溉传感联动与农产品区块溯源品控管理工具集",
       "servers": ["smart-farm-sensor-mcp", "agri-trace-mcp"]
     },
     {
       "id": "tourism",
-      "name": "文旅文创与景区运营包",
-      "track": "赛道四：文旅文创与城市更新",
-      "description": "覆盖海派文旅 IP 策划、衍生品授权与景区票务客流 CRM 的独立主理人工具集",
+      "name": "文旅策划与景区票务",
+      "track": "文旅票务",
+      "description": "覆盖城市文旅 IP 策划、衍生品授权与景区票务客流 CRM 工具集",
       "servers": ["shanghai-cultural-ip-mcp", "scenic-ticket-crm-mcp"]
     },
     {
       "id": "aigc",
-      "name": "AIGC 自媒体与数字 IP 包",
-      "track": "赛道五：AIGC内容与数字创意",
-      "description": "覆盖小红书矩阵选题发布、短视频切片成片流水线与数字版权存证的自媒体一人公司工具集",
+      "name": "内容生产与数字版权",
+      "track": "内容营销",
+      "description": "覆盖小红书选题发布、短视频切片流水线与数字版权存证工具集",
       "servers": ["xiaohongshu-matrix-mcp", "short-video-pipeline-mcp", "asset-copyright-mcp"]
     },
     {
       "id": "ecommerce",
-      "name": "数字电商与新零售运营包",
-      "track": "赛道六：数字电商与新零售 (+ OPC 通用财税)",
-      "description": "覆盖电商订单退货售后、直播间场控脚本、飞书多维表格协同与一人公司开票报税工具集",
+      "name": "电商运营、协同与财税",
+      "track": "商业协同",
+      "description": "覆盖电商订单退货售后、直播间场控、飞书多维表格协同与企业开票报税工具集",
       "servers": ["shop-order-refund-mcp", "live-stream-assistant-mcp", "feishu-workspace-mcp", "opc-finance-tax-mcp"]
     }
   ]

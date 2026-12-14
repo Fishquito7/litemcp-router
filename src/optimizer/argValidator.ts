@@ -28,11 +28,20 @@ export class ArgValidator {
     });
   }
 
+  private getCacheKey(tool: ToolDefinition): string {
+    if (!tool.isCustom) return tool.toolId;
+    return `${tool.ownerUserId ?? "u"}:${tool.customServerId ?? tool.serverId}:${tool.toolId}:${JSON.stringify(tool.inputSchema)}`;
+  }
+
   private getCompiledValidator(tool: ToolDefinition): ValidateFunction {
-    let fn = this.validatorCache.get(tool.toolId);
+    const key = this.getCacheKey(tool);
+    let fn = this.validatorCache.get(key);
     if (!fn) {
       fn = this.ajv.compile(tool.inputSchema);
-      this.validatorCache.set(tool.toolId, fn);
+      if (this.validatorCache.size > 2000) {
+        this.validatorCache.clear();
+      }
+      this.validatorCache.set(key, fn);
     }
     return fn;
   }

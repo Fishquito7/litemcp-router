@@ -24,6 +24,7 @@ export interface PublicUser {
 export interface AdminUserItem extends PublicUser {
   activeKeyCount: number;
   totalKeyCount: number;
+  customServerCount: number;
 }
 
 export interface PublicApiKey {
@@ -163,6 +164,7 @@ export interface AdminOverviewResponse {
     activeUsers: number;
     activeApiKeys: number;
     totalApiKeys: number;
+    totalCustomServers?: number;
     totalBalanceYuan: number;
     totalLifetimeSpentYuan: number;
     totalLifetimeRequests: number;
@@ -234,6 +236,8 @@ export interface OverviewResponse {
     total: number;
     realCount: number;
     sandboxCount: number;
+    customCount?: number;
+    customToolCount?: number;
     readyCount: number;
     dormantCount: number;
   };
@@ -320,7 +324,8 @@ export interface ServerStatusSnapshot {
   name: string;
   domain: string;
   transport: "sandbox" | "stdio" | "http";
-  source: "sandbox" | "real";
+  source: "sandbox" | "real" | "custom";
+  ownerUserId?: string;
   state: "dormant" | "spawning" | "ready" | "error";
   pid: number | null;
   toolCount: number;
@@ -329,6 +334,73 @@ export interface ServerStatusSnapshot {
   idleTtlMs: number;
   wakeLatencyMs: number | null;
   description: string;
+}
+
+export type CustomServerTransport = "stdio" | "http";
+export type CustomHttpProtocol = "streamable-http" | "sse";
+export type CustomAuthType = "none" | "bearer" | "oauth";
+export type OAuthGrantMode = "client_credentials" | "authorization_code";
+export type OAuthConnectionStatus = "unconfigured" | "needs_auth" | "connected" | "expired";
+
+export interface PublicCustomMcpServer {
+  id: string;
+  ownerUserId: string;
+  slug: string;
+  name: string;
+  description: string;
+  domain: string;
+  transport: CustomServerTransport;
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  idleTtlMs: number;
+  url?: string;
+  httpProtocol?: CustomHttpProtocol;
+  headers?: Record<string, string>;
+  auth: {
+    type: CustomAuthType;
+    hasBearerToken: boolean;
+    bearerTokenMasked?: string;
+    bearerHeaderName?: string;
+    bearerPrefix?: string;
+    bearerEnvVar?: string;
+    oauth?: {
+      grantType: OAuthGrantMode;
+      authorizationUrl?: string;
+      tokenUrl?: string;
+      clientId?: string;
+      hasClientSecret: boolean;
+      scope?: string;
+      audience?: string;
+      redirectUri?: string;
+      oauthEnvVar?: string;
+      status: OAuthConnectionStatus;
+      hasRefreshToken: boolean;
+      expiresAt: string | null;
+    };
+  };
+  toolCount: number;
+  tools: Array<{
+    toolId: string;
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+  }>;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  callCount: number;
+  createdAt: string;
+  updatedAt: string;
+  runtimeState?: "dormant" | "spawning" | "ready" | "error";
+  pid?: number | null;
+  wakeLatencyMs?: number | null;
+  lastActiveAt?: string | null;
+}
+
+export interface AdminCustomServerItem extends PublicCustomMcpServer {
+  ownerUsername: string;
 }
 
 export interface RolePackItem {

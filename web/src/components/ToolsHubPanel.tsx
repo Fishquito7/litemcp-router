@@ -1,0 +1,2204 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  Copy,
+  Cpu,
+  Edit3,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Lock,
+  Play,
+  Plus,
+  Power,
+  PowerOff,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Trash2,
+  Unlink,
+  X
+} from "lucide-react";
+import { apiFetch } from "../lib/api";
+import type {
+  CustomAuthType,
+  CustomHttpProtocol,
+  CustomServerTransport,
+  OAuthGrantMode,
+  PacksResponse,
+  PublicCustomMcpServer,
+  ServerStatusSnapshot
+} from "../types";
+
+interface ToolsHubPanelProps {
+  packs: PacksResponse | null;
+  onRefresh: () => void;
+  refreshSignal: number;
+}
+
+interface ToolPreviewItem {
+  toolId: string;
+  summaryZh: string;
+  tsSignature: string;
+  rawSchemaTokens: number;
+  distilledTokens: number;
+  returnsLargePayload: boolean;
+}
+
+interface KvRow {
+  key: string;
+  value: string;
+}
+
+interface ServerFormState {
+  name: string;
+  slug: string;
+  description: string;
+  domain: string;
+  transport: CustomServerTransport;
+  command: string;
+  argsText: string;
+  cwd: string;
+  idleTtlSec: string;
+  envRows: KvRow[];
+  url: string;
+  httpProtocol: CustomHttpProtocol;
+  headerRows: KvRow[];
+  authType: CustomAuthType;
+  bearerToken: string;
+  bearerHeaderName: string;
+  bearerPrefix: string;
+  bearerEnvVar: string;
+  oauthGrantType: OAuthGrantMode;
+  oauthAuthorizationUrl: string;
+  oauthTokenUrl: string;
+  oauthClientId: string;
+  oauthClientSecret: string;
+  oauthScope: string;
+  oauthAudience: string;
+  oauthRedirectUri: string;
+  oauthEnvVar: string;
+  autoSync: boolean;
+}
+
+const DOMAIN_OPTIONS = [
+  { value: "dev", label: "研发与云运维" },
+  { value: "ecommerce", label: "电商与商业协同" },
+  { value: "finance", label: "财务与合规" },
+  { value: "aigc", label: "内容与媒体" },
+  { value: "manufacturing", label: "工业与物联网" },
+  { value: "agriculture", label: "农业与供应链" },
+  { value: "tourism", label: "文旅与票务" }
+];
+
+function createEmptyForm(transport: CustomServerTransport = "http"): ServerFormState {
+  return {
+    name: "",
+    slug: "",
+    description: "",
+    domain: "dev",
+    transport,
+    command: "npx",
+    argsText: "",
+    cwd: "",
+    idleTtlSec: "300",
+    envRows: [],
+    url: "",
+    httpProtocol: "streamable-http",
+    headerRows: [],
+    authType: "none",
+    bearerToken: "",
+    bearerHeaderName: "Authorization",
+    bearerPrefix: "Bearer",
+    bearerEnvVar: "MCP_BEARER_TOKEN",
+    oauthGrantType: "authorization_code",
+    oauthAuthorizationUrl: "",
+    oauthTokenUrl: "",
+    oauthClientId: "",
+    oauthClientSecret: "",
+    oauthScope: "",
+    oauthAudience: "",
+    oauthRedirectUri: "",
+    oauthEnvVar: "MCP_OAUTH_ACCESS_TOKEN",
+    autoSync: true
+  };
+}
+
+function formFromExisting(srv: PublicCustomMcpServer): ServerFormState {
+  const envRows = Object.entries(srv.env ?? {}).map(([key, value]) => ({ key, value }));
+  const headerRows = Object.entries(srv.headers ?? {}).map(([key, value]) => ({ key, value }));
+  return {
+    name: srv.name,
+    slug: srv.slug,
+    description: srv.description,
+    domain: srv.domain,
+    transport: srv.transport,
+    command: srv.command ?? "",
+    argsText: (srv.args ?? []).join("\n"),
+    cwd: srv.cwd ?? "",
+    idleTtlSec: String(Math.round((srv.idleTtlMs || 300000) / 1000)),
+    envRows,
+    url: srv.url ?? "",
+    httpProtocol: srv.httpProtocol ?? "streamable-http",
+    headerRows,
+    authType: srv.auth.type,
+    bearerToken: "",
+    bearerHeaderName: srv.auth.bearerHeaderName || "Authorization",
+    bearerPrefix: srv.auth.bearerPrefix ?? "Bearer",
+    bearerEnvVar: srv.auth.bearerEnvVar || "MCP_BEARER_TOKEN",
+    oauthGrantType: srv.auth.oauth?.grantType ?? "authorization_code",
+    oauthAuthorizationUrl: srv.auth.oauth?.authorizationUrl ?? "",
+    oauthTokenUrl: srv.auth.oauth?.tokenUrl ?? "",
+    oauthClientId: srv.auth.oauth?.clientId ?? "",
+    oauthClientSecret: "",
+    oauthScope: srv.auth.oauth?.scope ?? "",
+    oauthAudience: srv.auth.oauth?.audience ?? "",
+    oauthRedirectUri: srv.auth.oauth?.redirectUri ?? "",
+    oauthEnvVar: srv.auth.oauth?.oauthEnvVar || "MCP_OAUTH_ACCESS_TOKEN",
+    autoSync: false
+  };
+}
+
+function parseArgsText(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v));
+    } catch {
+      // fall through to line/token parsing
+    }
+  }
+  if (trimmed.includes("\n")) {
+    return trimmed
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  // Split shell-like single line respecting quotes
+  const matches = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  return matches.map((m) => m.replace(/^["']|["']$/g, ""));
+}
+
+function rowsToRecord(rows: KvRow[]): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const r of rows) {
+    const k = r.key.trim();
+    if (!k) continue;
+    out[k] = r.value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
+  packs,
+  onRefresh,
+  refreshSignal
+}) => {
+  const [activeSubTab, setActiveSubTab] = useState<"custom" | "builtin">("custom");
+  const [customServers, setCustomServers] = useState<PublicCustomMcpServer[]>([]);
+  const [loadingCustom, setLoadingCustom] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: "info" | "error" | "success"; text: string } | null>(
+    null
+  );
+
+  // Built-in catalog filter & expansion
+  const [builtinSearch, setBuiltinSearch] = useState("");
+  const [expandedBuiltinServer, setExpandedBuiltinServer] = useState<string | null>(null);
+  const [builtinServerTools, setBuiltinServerTools] = useState<Record<string, ToolPreviewItem[]>>({});
+
+  // Custom server expansion & inline tool test
+  const [expandedCustomServer, setExpandedCustomServer] = useState<string | null>(null);
+  const [testingToolId, setTestingToolId] = useState<string | null>(null);
+  const [testArgsJson, setTestArgsJson] = useState("{}");
+  const [testOutput, setTestOutput] = useState<string | null>(null);
+  const [testingBusy, setTestingBusy] = useState(false);
+
+  // Add / Edit Custom MCP Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<"form" | "json">("form");
+  const [editingServer, setEditingServer] = useState<PublicCustomMcpServer | null>(null);
+  const [form, setForm] = useState<ServerFormState>(() => createEmptyForm("http"));
+  const [jsonImportText, setJsonImportText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [copiedCallback, setCopiedCallback] = useState(false);
+
+  const callbackUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/api/oauth/callback` : "/api/oauth/callback";
+
+  const loadCustomServers = useCallback(async () => {
+    setLoadingCustom(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; servers: PublicCustomMcpServer[] }>("/api/servers");
+      setCustomServers(res.servers ?? []);
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `加载自定义 MCP 服务失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setLoadingCustom(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCustomServers();
+  }, [loadCustomServers, refreshSignal]);
+
+  // Listen for OAuth popup completion messages
+  useEffect(() => {
+    const handler = (evt: MessageEvent) => {
+      const data = evt.data as { type?: string; ok?: boolean; message?: string } | null;
+      if (!data || data.type !== "litemcp-oauth-callback") return;
+      setNotice({
+        type: data.ok ? "success" : "error",
+        text: data.message || (data.ok ? "OAuth 授权成功" : "OAuth 授权失败")
+      });
+      void loadCustomServers();
+      onRefresh();
+    };
+    window.addEventListener("message", handler);
+    return () => window.removeEventListener("message", handler);
+  }, [loadCustomServers, onRefresh]);
+
+  const openCreateModal = (preset?: "stdio" | "http" | "echo_demo") => {
+    setEditingServer(null);
+    setFormError(null);
+    setModalTab("form");
+    if (preset === "echo_demo") {
+      setForm({
+        ...createEmptyForm("stdio"),
+        name: "我的私有 Echo 诊断服务",
+        slug: "my_echo",
+        description: "独立隔离的本地 stdio MCP 示例，可测试 Bearer 环境变量注入与按需懒唤醒",
+        domain: "dev",
+        transport: "stdio",
+        command: "node",
+        argsText: "dist/pool/downstreamEchoServer.js",
+        idleTtlSec: "180",
+        authType: "none",
+        autoSync: true
+      });
+    } else {
+      setForm(createEmptyForm(preset ?? "http"));
+    }
+    setModalOpen(true);
+  };
+
+  const openEditModal = (srv: PublicCustomMcpServer) => {
+    setEditingServer(srv);
+    setFormError(null);
+    setModalTab("form");
+    setForm(formFromExisting(srv));
+    setModalOpen(true);
+  };
+
+  const handleParseJsonImport = () => {
+    setFormError(null);
+    try {
+      const parsed = JSON.parse(jsonImportText) as Record<string, unknown>;
+      const serversObj = (parsed.mcpServers && typeof parsed.mcpServers === "object"
+        ? parsed.mcpServers
+        : parsed) as Record<string, Record<string, unknown>>;
+      const entries = Object.entries(serversObj).filter(
+        ([, v]) => v && typeof v === "object" && !Array.isArray(v)
+      );
+      if (entries.length === 0) {
+        throw new Error("未找到有效的 MCP Server 对象，请粘贴标准 mcpServers JSON");
+      }
+      const [keyName, cfg] = entries[0];
+      const isHttp = typeof cfg.url === "string" && cfg.url.trim().length > 0;
+
+      const next = createEmptyForm(isHttp ? "http" : "stdio");
+      next.name = keyName;
+      next.slug = keyName
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      if (isHttp) {
+        next.url = String(cfg.url);
+        if (cfg.transport === "sse" || cfg.type === "sse") {
+          next.httpProtocol = "sse";
+        }
+        const rawHeaders =
+          cfg.headers && typeof cfg.headers === "object"
+            ? (cfg.headers as Record<string, string>)
+            : {};
+        const remainingHeaders: KvRow[] = [];
+        for (const [hk, hv] of Object.entries(rawHeaders)) {
+          if (hk.toLowerCase() === "authorization" && /^bearer\s+/i.test(String(hv))) {
+            next.authType = "bearer";
+            next.bearerToken = String(hv).replace(/^bearer\s+/i, "").trim();
+            next.bearerHeaderName = hk;
+            next.bearerPrefix = "Bearer";
+          } else {
+            remainingHeaders.push({ key: hk, value: String(hv) });
+          }
+        }
+        next.headerRows = remainingHeaders;
+      } else {
+        next.command = typeof cfg.command === "string" ? cfg.command : "npx";
+        next.argsText = Array.isArray(cfg.args) ? cfg.args.map(String).join("\n") : "";
+        if (typeof cfg.cwd === "string") next.cwd = cfg.cwd;
+        const rawEnv =
+          cfg.env && typeof cfg.env === "object" ? (cfg.env as Record<string, string>) : {};
+        next.envRows = Object.entries(rawEnv).map(([k, v]) => ({ key: k, value: String(v) }));
+      }
+
+      setForm(next);
+      setModalTab("form");
+    } catch (err) {
+      setFormError(`JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleDiscoverOAuth = async () => {
+    if (!form.url.trim()) {
+      setFormError("请先填写远程 HTTP MCP 端点 URL，再自动发现 OAuth 元数据");
+      return;
+    }
+    setDiscovering(true);
+    setFormError(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        metadata: {
+          authorizationEndpoint?: string;
+          tokenEndpoint?: string;
+          scopesSupported?: string[];
+        };
+      }>("/api/servers/oauth/discover", {
+        method: "POST",
+        body: JSON.stringify({ url: form.url.trim() })
+      });
+      setForm((prev) => ({
+        ...prev,
+        oauthAuthorizationUrl: res.metadata.authorizationEndpoint || prev.oauthAuthorizationUrl,
+        oauthTokenUrl: res.metadata.tokenEndpoint || prev.oauthTokenUrl,
+        oauthScope:
+          !prev.oauthScope && res.metadata.scopesSupported?.length
+            ? res.metadata.scopesSupported.slice(0, 4).join(" ")
+            : prev.oauthScope
+      }));
+      setNotice({
+        type: "success",
+        text: "已自动发现并填充 OAuth Authorization / Token 端点。"
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleSaveServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setSaving(true);
+    try {
+      const authPayload =
+        form.authType === "none"
+          ? { type: "none" as const }
+          : form.authType === "bearer"
+            ? {
+                type: "bearer" as const,
+                bearerToken: form.bearerToken.trim() || undefined,
+                bearerHeaderName: form.bearerHeaderName.trim() || "Authorization",
+                bearerPrefix: form.bearerPrefix.trim(),
+                bearerEnvVar: form.bearerEnvVar.trim() || "MCP_BEARER_TOKEN"
+              }
+            : {
+                type: "oauth" as const,
+                oauth: {
+                  grantType: form.oauthGrantType,
+                  authorizationUrl: form.oauthAuthorizationUrl.trim() || undefined,
+                  tokenUrl: form.oauthTokenUrl.trim() || undefined,
+                  clientId: form.oauthClientId.trim() || undefined,
+                  clientSecret: form.oauthClientSecret.trim() || undefined,
+                  scope: form.oauthScope.trim() || undefined,
+                  audience: form.oauthAudience.trim() || undefined,
+                  redirectUri: form.oauthRedirectUri.trim() || undefined,
+                  oauthEnvVar: form.oauthEnvVar.trim() || "MCP_OAUTH_ACCESS_TOKEN"
+                }
+              };
+
+      const payload: Record<string, unknown> = {
+        name: form.name.trim(),
+        slug: form.slug.trim() || undefined,
+        description: form.description.trim() || undefined,
+        domain: form.domain,
+        transport: form.transport,
+        idleTtlMs: Math.max(10, Number(form.idleTtlSec) || 300) * 1000,
+        auth: authPayload
+      };
+
+      if (form.transport === "stdio") {
+        payload.command = form.command.trim();
+        payload.args = parseArgsText(form.argsText);
+        payload.cwd = form.cwd.trim() || undefined;
+        payload.env = rowsToRecord(form.envRows) ?? {};
+      } else {
+        payload.url = form.url.trim();
+        payload.httpProtocol = form.httpProtocol;
+        payload.headers = rowsToRecord(form.headerRows) ?? {};
+      }
+
+      if (editingServer) {
+        await apiFetch(`/api/servers/${encodeURIComponent(editingServer.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload)
+        });
+        setNotice({
+          type: "success",
+          text: `已更新托管服务「${form.name.trim()}」，点击「同步工具」可重新拉取最新工具列表。`
+        });
+      } else {
+        payload.autoSync = form.autoSync;
+        const res = await apiFetch<{
+          ok: boolean;
+          server: PublicCustomMcpServer;
+          syncOk: boolean;
+          syncError: string | null;
+        }>("/api/servers", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        if (res.syncOk) {
+          setNotice({
+            type: "success",
+            text: `已添加并同步「${res.server.name}」，发现 ${res.server.toolCount} 个私有工具并热写入语义路由索引！`
+          });
+        } else if (res.syncError) {
+          setNotice({
+            type: "error",
+            text: `服务「${res.server.name}」已保存，但首次连接同步失败：${res.syncError}`
+          });
+        } else {
+          setNotice({
+            type: "info",
+            text: `服务「${res.server.name}」已保存。${
+              res.server.auth.type === "oauth" && res.server.auth.oauth?.grantType === "authorization_code"
+                ? "请点击卡片上的「OAuth 授权」完成登录绑定。"
+                : "点击「同步工具」即可拉取并索引工具。"
+            }`
+          });
+        }
+      }
+
+      setModalOpen(false);
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSyncCustomServer = async (srv: PublicCustomMcpServer) => {
+    setBusyId(`sync:${srv.id}`);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        discoveredToolsCount: number;
+        wakeLatencyMs: number | null;
+      }>(`/api/servers/${encodeURIComponent(srv.id)}/sync`, { method: "POST" });
+      setNotice({
+        type: "success",
+        text: `已同步「${srv.name}」：发现 ${res.discoveredToolsCount} 个工具${
+          res.wakeLatencyMs ? `（握手 ${res.wakeLatencyMs}ms）` : ""
+        }，已热更新至当前账户的私有语义索引。`
+      });
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `同步「${srv.name}」失败：${err instanceof Error ? err.message : String(err)}`
+      });
+      await loadCustomServers();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOAuthStart = async (srv: PublicCustomMcpServer) => {
+    setBusyId(`oauth:${srv.id}`);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        mode: "client_credentials" | "authorization_code";
+        authorizeUrl?: string;
+      }>(`/api/servers/${encodeURIComponent(srv.id)}/oauth/start`, { method: "POST" });
+
+      if (res.mode === "client_credentials") {
+        setNotice({
+          type: "success",
+          text: `已通过 Client Credentials 获取「${srv.name}」的 OAuth 访问令牌，现在可以点击「同步工具」。`
+        });
+        await loadCustomServers();
+      } else if (res.authorizeUrl) {
+        const popup = window.open(
+          res.authorizeUrl,
+          "litemcp_oauth_popup",
+          "width=560,height=720,noopener=no"
+        );
+        if (!popup) {
+          setNotice({
+            type: "info",
+            text: `浏览器拦截了弹窗，请手动在新标签页打开授权地址：${res.authorizeUrl}`
+          });
+        } else {
+          setNotice({
+            type: "info",
+            text: `已打开「${srv.name}」OAuth 授权窗口，完成确认后将自动回传令牌并同步工具。`
+          });
+        }
+      }
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `OAuth 授权发起失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOAuthRefresh = async (srv: PublicCustomMcpServer) => {
+    setBusyId(`refresh:${srv.id}`);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/servers/${encodeURIComponent(srv.id)}/oauth/refresh`, { method: "POST" });
+      setNotice({ type: "success", text: `已刷新「${srv.name}」的 OAuth 访问令牌。` });
+      await loadCustomServers();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `刷新 OAuth 令牌失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOAuthDisconnect = async (srv: PublicCustomMcpServer) => {
+    if (!confirm(`确定解绑并清除「${srv.name}」已保存的 OAuth 令牌？`)) return;
+    setBusyId(`unlink:${srv.id}`);
+    try {
+      await apiFetch(`/api/servers/${encodeURIComponent(srv.id)}/oauth/disconnect`, {
+        method: "POST"
+      });
+      setNotice({ type: "info", text: `已解绑「${srv.name}」的 OAuth 令牌。` });
+      await loadCustomServers();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleEnabled = async (srv: PublicCustomMcpServer) => {
+    setBusyId(`toggle:${srv.id}`);
+    try {
+      await apiFetch(`/api/servers/${encodeURIComponent(srv.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !srv.enabled })
+      });
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `切换状态失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReapCustomServer = async (srv: PublicCustomMcpServer) => {
+    setBusyId(`reap:${srv.id}`);
+    try {
+      await apiFetch(`/api/servers/${encodeURIComponent(srv.id)}/reap`, { method: "POST" });
+      setNotice({ type: "info", text: `已将「${srv.name}」连接/子进程回收至 Dormant 休眠态。` });
+      await loadCustomServers();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteCustomServer = async (srv: PublicCustomMcpServer) => {
+    if (!confirm(`确定删除托管服务「${srv.name}」及其全部私有索引工具？此操作不可撤销。`)) return;
+    setBusyId(`del:${srv.id}`);
+    try {
+      await apiFetch(`/api/servers/${encodeURIComponent(srv.id)}`, { method: "DELETE" });
+      setNotice({ type: "info", text: `已删除托管服务「${srv.name}」。` });
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `删除失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRunCustomToolTest = async (toolId: string) => {
+    setTestingBusy(true);
+    setTestOutput(null);
+    try {
+      const parsedArgs = testArgsJson.trim() ? (JSON.parse(testArgsJson) as Record<string, unknown>) : {};
+      const res = await apiFetch<{
+        isError?: boolean;
+        text: string;
+        rawTokens: number;
+        prunedTokens: number;
+        latencyMs: number;
+      }>("/api/tools/call", {
+        method: "POST",
+        body: JSON.stringify({ tool_id: toolId, args: parsedArgs })
+      });
+      let formatted = res.text;
+      try {
+        formatted = JSON.stringify(JSON.parse(res.text), null, 2);
+      } catch {
+        // plain text
+      }
+      setTestOutput(
+        `// ${res.isError ? "ERROR" : "OK"} · ${res.latencyMs}ms · Tokens: ${res.rawTokens} → ${res.prunedTokens}\n${formatted}`
+      );
+      await loadCustomServers();
+      onRefresh();
+    } catch (err) {
+      setTestOutput(`调用异常：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTestingBusy(false);
+    }
+  };
+
+  // Built-in catalog handlers
+  const handleWakeBuiltin = async (serverId: string) => {
+    setBusyId(`wake:${serverId}`);
+    setNotice(null);
+    try {
+      const json = await apiFetch<{ server?: ServerStatusSnapshot }>(`/api/pool/wake/${serverId}`, {
+        method: "POST"
+      });
+      if (json.server?.pid) {
+        setNotice({
+          type: "success",
+          text: `真实子进程 ${serverId} 已按需懒唤醒！OS PID = ${json.server.pid}，冷启动耗时 ${json.server.wakeLatencyMs}ms。`
+        });
+      }
+      onRefresh();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: `唤醒失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleInvalidAjvTest = async () => {
+    setBusyId("ajv-test");
+    setNotice(null);
+    try {
+      const json = await apiFetch<{ latencyMs: number; text: string }>("/api/tools/call", {
+        method: "POST",
+        body: JSON.stringify({
+          tool_id: "echo__ping_service",
+          args: { message: 12345, repeat: "not-an-integer" }
+        })
+      });
+      setNotice({
+        type: "info",
+        text: `Ajv 本地免费拦截成功（${json.latencyMs}ms，¥0.00，未唤醒子进程）：${
+          String(json.text).split("\n")[1] ?? json.text
+        }`
+      });
+      onRefresh();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReapBuiltin = async (serverId: string) => {
+    setBusyId(`reap-builtin:${serverId}`);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/pool/reap/${serverId}`, { method: "POST" });
+      setNotice({
+        type: "info",
+        text: `已回收 ${serverId} 子进程，当前回归 Dormant 休眠态（0 MB 常驻内存）。`
+      });
+      onRefresh();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleExpandBuiltin = async (srv: ServerStatusSnapshot) => {
+    if (expandedBuiltinServer === srv.id) {
+      setExpandedBuiltinServer(null);
+      return;
+    }
+    setExpandedBuiltinServer(srv.id);
+    if (!builtinServerTools[srv.id]) {
+      const json = await apiFetch<{ tools?: ToolPreviewItem[] }>(
+        `/api/tools?serverId=${encodeURIComponent(srv.id)}`
+      );
+      setBuiltinServerTools((prev) => ({ ...prev, [srv.id]: json.tools ?? [] }));
+    }
+  };
+
+  const filteredPacks = useMemo(() => {
+    if (!packs) return [];
+    const kw = builtinSearch.trim().toLowerCase();
+    if (!kw) return packs.packs;
+    return packs.packs
+      .map((p) => {
+        const packMatch =
+          p.name.toLowerCase().includes(kw) ||
+          p.track.toLowerCase().includes(kw) ||
+          p.description.toLowerCase().includes(kw);
+        const matchedServers = packMatch
+          ? p.servers
+          : p.servers.filter(
+              (s) =>
+                s.name.toLowerCase().includes(kw) ||
+                s.id.toLowerCase().includes(kw) ||
+                s.description.toLowerCase().includes(kw)
+            );
+        return { ...p, servers: matchedServers };
+      })
+      .filter((p) => p.servers.length > 0);
+  }, [packs, builtinSearch]);
+
+  const totalCustomTools = customServers
+    .filter((s) => s.enabled)
+    .reduce((acc, s) => acc + s.toolCount, 0);
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">工具与 MCP 托管</h1>
+          <p className="mt-1 text-xs text-slate-500">
+            自由托管您的私有 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">stdio</code> /{" "}
+            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">HTTP</code> MCP 服务（支持 Bearer 与 OAuth 2.0 鉴权、严格用户隔离），同时可按需调用内置工具库
+          </p>
+        </div>
+
+        <button
+          onClick={() => openCreateModal("http")}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]"
+        >
+          <Plus className="h-4 w-4" />
+          添加自定义 MCP
+        </button>
+      </div>
+
+      {/* Sub-Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
+          <button
+            onClick={() => setActiveSubTab("custom")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 transition ${
+              activeSubTab === "custom"
+                ? "bg-white text-[#4D6BFE] shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Lock className="h-3.5 w-3.5" />
+            我的托管 MCP
+            <span className="rounded-full bg-[#EEF2FF] px-1.5 py-0.2 font-mono text-[11px] text-[#4D6BFE]">
+              {customServers.length}
+            </span>
+          </button>
+          <button
+            onClick={() => setActiveSubTab("builtin")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 transition ${
+              activeSubTab === "builtin"
+                ? "bg-white text-[#4D6BFE] shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Server className="h-3.5 w-3.5" />
+            内置工具库
+            <span className="rounded-full bg-slate-200/80 px-1.5 py-0.2 font-mono text-[11px] text-slate-600">
+              {packs?.totalTools ?? 0}
+            </span>
+          </button>
+        </div>
+
+        {activeSubTab === "custom" && (
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <span>
+              已启用私有工具：<strong className="font-mono text-[#4D6BFE]">{totalCustomTools}</strong> 个
+            </span>
+            <button
+              onClick={() => void loadCustomServers()}
+              disabled={loadingCustom}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${loadingCustom ? "animate-spin" : ""}`} />
+              刷新
+            </button>
+          </div>
+        )}
+      </div>
+
+      {notice && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            notice.type === "error"
+              ? "border-rose-200 bg-rose-50 text-rose-700"
+              : notice.type === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-[#C7D2FE] bg-[#EEF2FF] text-slate-800"
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {notice.type === "error" ? (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : notice.type === "success" ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
+            )}
+            <span className="leading-relaxed">{notice.text}</span>
+          </div>
+          <button onClick={() => setNotice(null)} className="shrink-0 opacity-60 hover:opacity-100">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1: User-Isolated Custom MCP Server Hosting                    */}
+      {/* ================================================================= */}
+      {activeSubTab === "custom" && (
+        <div className="space-y-4">
+          {/* Security & Tenant Isolation Banner */}
+          <div className="flex items-start gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF]/60 px-4 py-3 text-xs text-slate-700">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
+            <div className="leading-relaxed">
+              <strong className="text-slate-900">严格多租户隔离托管：</strong>
+              您在此添加的 <code className="rounded bg-white px-1 py-0.5 font-mono">stdio</code> 子进程与远程{" "}
+              <code className="rounded bg-white px-1 py-0.5 font-mono">HTTP / SSE</code> MCP 服务均仅归属当前账号，
+              Bearer 密钥与 OAuth 令牌采用 AES-256-GCM 加密保存。同步后的工具会自动热写入您的专属语义路由索引，
+              通过 <code className="rounded bg-white px-1 py-0.5 font-mono">/mcp</code> 携带您的 API Key 即可搜索并调用，其他成员完全不可见。
+            </div>
+          </div>
+
+          {customServers.length === 0 ? (
+            <div className="ds-card rounded-2xl p-10 text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EEF2FF] text-[#4D6BFE]">
+                <Plus className="h-6 w-6" />
+              </div>
+              <h3 className="mt-4 text-base font-semibold text-slate-900">尚未托管任何自定义 MCP 服务</h3>
+              <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500">
+                支持本地命令行 <code className="font-mono text-slate-700">stdio</code>（Node / npx / Python / uvx）与远程{" "}
+                <code className="font-mono text-slate-700">Streamable HTTP / SSE</code> 端点，原生支持{" "}
+                <strong>Bearer Token</strong> 与 <strong>OAuth 2.0 (PKCE / Client Credentials)</strong> 鉴权。
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  onClick={() => openCreateModal("http")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8]"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  托管远程 HTTP MCP
+                </button>
+                <button
+                  onClick={() => openCreateModal("stdio")}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-[#4D6BFE]" />
+                  托管本地 stdio MCP
+                </button>
+                <button
+                  onClick={() => openCreateModal("echo_demo")}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-2 text-xs font-medium text-[#4D6BFE] hover:bg-indigo-100"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  快速体验本地 Echo 示例
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              {customServers.map((srv) => {
+                const isExpanded = expandedCustomServer === srv.id;
+                const isReady = srv.runtimeState === "ready";
+                const oaStatus = srv.auth.oauth?.status;
+
+                return (
+                  <div
+                    key={srv.id}
+                    className={`ds-card rounded-2xl p-5 transition ${
+                      !srv.enabled ? "opacity-70" : ""
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4D6BFE]">
+                            {srv.transport === "stdio" ? (
+                              <Terminal className="h-4 w-4" />
+                            ) : (
+                              <Globe className="h-4 w-4" />
+                            )}
+                          </span>
+                          <h3 className="text-sm font-semibold text-slate-900">{srv.name}</h3>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">
+                            {srv.slug}__*
+                          </span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-700">
+                            {srv.transport === "stdio"
+                              ? "STDIO"
+                              : srv.httpProtocol === "sse"
+                                ? "HTTP · SSE"
+                                : "HTTP · Streamable"}
+                          </span>
+
+                          {/* Auth Badge */}
+                          {srv.auth.type === "none" && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                              无需鉴权
+                            </span>
+                          )}
+                          {srv.auth.type === "bearer" && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-[#4D6BFE]">
+                              <KeyRound className="h-3 w-3" />
+                              Bearer {srv.auth.bearerTokenMasked ? `(${srv.auth.bearerTokenMasked})` : ""}
+                            </span>
+                          )}
+                          {srv.auth.type === "oauth" && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                oaStatus === "connected"
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : oaStatus === "expired"
+                                    ? "bg-amber-50 text-amber-700"
+                                    : "bg-indigo-50 text-[#4D6BFE]"
+                              }`}
+                            >
+                              <Lock className="h-3 w-3" />
+                              OAuth{" "}
+                              {srv.auth.oauth?.grantType === "client_credentials" ? "M2M" : "PKCE"} ·{" "}
+                              {oaStatus === "connected"
+                                ? "已授权"
+                                : oaStatus === "expired"
+                                  ? "令牌已过期"
+                                  : oaStatus === "needs_auth"
+                                    ? "待授权"
+                                    : "待完善配置"}
+                            </span>
+                          )}
+
+                          {/* Runtime State Badge */}
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              isReady
+                                ? "bg-emerald-50 text-emerald-700"
+                                : srv.runtimeState === "error"
+                                  ? "bg-rose-50 text-rose-700"
+                                  : "bg-slate-100 text-slate-500"
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isReady
+                                  ? "bg-emerald-500 animate-pulse"
+                                  : srv.runtimeState === "error"
+                                    ? "bg-rose-500"
+                                    : "bg-slate-400"
+                              }`}
+                            />
+                            {isReady
+                              ? srv.pid
+                                ? `READY (PID ${srv.pid})`
+                                : "CONNECTED"
+                              : srv.runtimeState === "error"
+                                ? "ERROR"
+                                : "DORMANT (0MB)"}
+                          </span>
+
+                          {!srv.enabled && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                              已停用
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="mt-1.5 text-xs text-slate-500">{srv.description}</p>
+
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-500">
+                          <span className="max-w-md truncate text-slate-700">
+                            {srv.transport === "stdio"
+                              ? `$ ${srv.command} ${(srv.args ?? []).join(" ")}`
+                              : srv.url}
+                          </span>
+                          <span>已索引工具：{srv.toolCount}</span>
+                          <span>累计调用：{srv.callCount} 次</span>
+                          {srv.lastSyncAt && (
+                            <span>上次同步：{new Date(srv.lastSyncAt).toLocaleString()}</span>
+                          )}
+                        </div>
+
+                        {srv.lastError && (
+                          <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
+                            最近错误：{srv.lastError}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Card Actions */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {srv.auth.type === "oauth" && (
+                          <>
+                            <button
+                              onClick={() => void handleOAuthStart(srv)}
+                              disabled={busyId !== null}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              {srv.auth.oauth?.grantType === "client_credentials"
+                                ? "获取 OAuth 令牌"
+                                : oaStatus === "connected"
+                                  ? "重新授权"
+                                  : "OAuth 授权"}
+                            </button>
+                            {(srv.auth.oauth?.hasRefreshToken ||
+                              srv.auth.oauth?.grantType === "client_credentials") &&
+                              oaStatus !== "unconfigured" && (
+                                <button
+                                  onClick={() => void handleOAuthRefresh(srv)}
+                                  disabled={busyId !== null}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  刷新令牌
+                                </button>
+                              )}
+                            {(oaStatus === "connected" || oaStatus === "expired") && (
+                              <button
+                                onClick={() => void handleOAuthDisconnect(srv)}
+                                disabled={busyId !== null}
+                                title="清除已保存的 OAuth 令牌"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-500 hover:text-rose-600"
+                              >
+                                <Unlink className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        <button
+                          onClick={() => void handleSyncCustomServer(srv)}
+                          disabled={busyId !== null}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-2.5 py-1.5 text-xs font-medium text-[#4D6BFE] hover:bg-indigo-100 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${busyId === `sync:${srv.id}` ? "animate-spin" : ""}`}
+                          />
+                          同步工具
+                        </button>
+
+                        {isReady && (
+                          <button
+                            onClick={() => void handleReapCustomServer(srv)}
+                            disabled={busyId !== null}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                          >
+                            <PowerOff className="h-3.5 w-3.5" />
+                            休眠
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => void handleToggleEnabled(srv)}
+                          disabled={busyId !== null}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                        >
+                          {srv.enabled ? "停用" : "启用"}
+                        </button>
+
+                        <button
+                          onClick={() => openEditModal(srv)}
+                          title="编辑配置"
+                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          onClick={() => void handleDeleteCustomServer(srv)}
+                          disabled={busyId !== null}
+                          title="删除服务"
+                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            setExpandedCustomServer((prev) => (prev === srv.id ? null : srv.id))
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
+                        >
+                          工具 ({srv.toolCount})
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Expanded Discovered Tools + Inline Test Runner */}
+                    {isExpanded && (
+                      <div className="mt-4 border-t border-slate-100 pt-4">
+                        {srv.tools.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-500">
+                            尚未发现工具，请先确认鉴权状态后点击「同步工具」。
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {srv.tools.map((tool) => {
+                              const isTestingThis = testingToolId === tool.toolId;
+                              return (
+                                <div
+                                  key={tool.toolId}
+                                  className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-mono font-semibold text-[#4D6BFE]">
+                                        {tool.toolId}
+                                      </span>
+                                      <p className="mt-0.5 text-[11px] text-slate-600">
+                                        {tool.description}
+                                      </p>
+                                    </div>
+                                    <button
+                                      onClick={() => {
+                                        if (isTestingThis) {
+                                          setTestingToolId(null);
+                                          setTestOutput(null);
+                                        } else {
+                                          setTestingToolId(tool.toolId);
+                                          setTestArgsJson("{}");
+                                          setTestOutput(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                                    >
+                                      <Play className="h-3 w-3" />
+                                      {isTestingThis ? "收起试调" : "在线试调"}
+                                    </button>
+                                  </div>
+
+                                  {isTestingThis && (
+                                    <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                                      <div className="flex flex-col gap-2 sm:flex-row">
+                                        <textarea
+                                          rows={2}
+                                          value={testArgsJson}
+                                          onChange={(e) => setTestArgsJson(e.target.value)}
+                                          placeholder='输入工具 JSON 参数，例如 {"message": "hello"}'
+                                          className="flex-1 rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                                        />
+                                        <button
+                                          onClick={() => void handleRunCustomToolTest(tool.toolId)}
+                                          disabled={testingBusy}
+                                          className="self-start rounded-lg bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                                        >
+                                          {testingBusy ? "执行中…" : "发送调用"}
+                                        </button>
+                                      </div>
+                                      {testOutput && (
+                                        <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
+                                          {testOutput}
+                                        </pre>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 2: Built-in Tool Registry (Neutral, De-emphasized OPC)        */}
+      {/* ================================================================= */}
+      {activeSubTab === "builtin" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative min-w-[240px] flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={builtinSearch}
+                onChange={(e) => setBuiltinSearch(e.target.value)}
+                placeholder="搜索内置工具套件或 MCP 服务名称…"
+                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => void handleInvalidAjvTest()}
+                disabled={busyId !== null}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                测试 Ajv 免费拦截
+              </button>
+              <button
+                onClick={() => void handleWakeBuiltin("local-echo-mcp")}
+                disabled={busyId !== null}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-3 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+              >
+                <Power className="h-3.5 w-3.5" />
+                唤醒本地示例进程
+              </button>
+              <button
+                onClick={() => void handleReapBuiltin("local-echo-mcp")}
+                disabled={busyId !== null}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <PowerOff className="h-3.5 w-3.5" />
+                回收休眠
+              </button>
+            </div>
+          </div>
+
+          {!packs ? (
+            <div className="ds-card rounded-2xl p-8 text-center text-sm text-slate-400">
+              正在加载内置工具库与进程状态…
+            </div>
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {filteredPacks.map((pack) => (
+                <div key={pack.id} className="ds-card rounded-2xl p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span className="inline-block rounded-full bg-[#EEF2FF] px-2.5 py-0.5 text-[11px] font-medium text-[#4D6BFE]">
+                        {pack.track}
+                      </span>
+                      <h3 className="mt-1.5 text-base font-semibold text-slate-900">{pack.name}</h3>
+                      <p className="mt-1 text-xs text-slate-500">{pack.description}</p>
+                    </div>
+                    <div className="shrink-0 rounded-xl bg-slate-50 px-3 py-1.5 text-right ring-1 ring-slate-200/70">
+                      <div className="font-mono text-lg font-bold text-[#4D6BFE]">
+                        {pack.toolCount}
+                      </div>
+                      <div className="text-[10px] text-slate-500">已索引工具</div>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 space-y-2">
+                    {pack.servers.map((srv) => {
+                      const isReal = srv.source === "real";
+                      const isReady = srv.state === "ready";
+                      const isExpanded = expandedBuiltinServer === srv.id;
+
+                      return (
+                        <div
+                          key={srv.id}
+                          className={`rounded-xl border transition ${
+                            isReal
+                              ? "border-[#C7D2FE] bg-[#EEF2FF]/45"
+                              : "border-slate-200/80 bg-slate-50/60"
+                          }`}
+                        >
+                          <button
+                            onClick={() => void toggleExpandBuiltin(srv)}
+                            className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              {isReal ? (
+                                <Cpu className="h-4 w-4 shrink-0 text-[#4D6BFE]" />
+                              ) : (
+                                <Server className="h-4 w-4 shrink-0 text-slate-400" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="truncate text-xs font-semibold text-slate-900">
+                                    {srv.name}
+                                  </span>
+                                  {isReal && (
+                                    <span className="rounded bg-[#4D6BFE] px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+                                      REAL STDIO
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="truncate font-mono text-[11px] text-slate-500">
+                                  {srv.id} · {srv.toolCount} tools · 调用 {srv.callCount} 次
+                                  {srv.pid ? ` · PID ${srv.pid}` : ""}
+                                  {srv.wakeLatencyMs !== null ? ` · 唤醒 ${srv.wakeLatencyMs}ms` : ""}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                  isReady
+                                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                                    : "bg-slate-200/70 text-slate-600"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    isReady ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                                  }`}
+                                />
+                                {isReady
+                                  ? srv.pid
+                                    ? `READY (PID ${srv.pid})`
+                                    : "ACTIVE"
+                                  : "DORMANT (0MB)"}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-4 w-4 text-slate-400" />
+                              ) : (
+                                <ChevronDown className="h-4 w-4 text-slate-400" />
+                              )}
+                            </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="border-t border-slate-200/80 px-3.5 py-2.5">
+                              <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                                {(builtinServerTools[srv.id] ?? []).map((t) => (
+                                  <div
+                                    key={t.toolId}
+                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px]"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-mono font-semibold text-[#4D6BFE]">
+                                        {t.toolId}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[10px] font-medium text-emerald-600">
+                                        {t.rawSchemaTokens} → {t.distilledTokens} tok
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 text-slate-600">{t.summaryZh}</div>
+                                    <div className="mt-1 truncate font-mono text-[10px] text-slate-400">
+                                      {t.tsSignature}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* ADD / EDIT CUSTOM MCP SERVER MODAL (stdio & http, Bearer & OAuth) */}
+      {/* ================================================================= */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
+          <div className="ds-card relative flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl shadow-2xl">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  {editingServer ? `编辑托管服务：${editingServer.name}` : "添加自定义 MCP 服务"}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  仅对当前登录账户可见，支持 stdio 子进程与 HTTP/SSE 端点及 Bearer / OAuth 2.0 鉴权
+                </p>
+              </div>
+              <button
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto px-6 py-4">
+              {!editingServer && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("form")}
+                      className={`rounded-lg px-3 py-1.5 transition ${
+                        modalTab === "form"
+                          ? "bg-white text-[#4D6BFE] shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      表单配置
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("json")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
+                        modalTab === "json"
+                          ? "bg-white text-[#4D6BFE] shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                      从 MCP JSON 导入
+                    </button>
+                  </div>
+
+                  {modalTab === "form" && (
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...createEmptyForm("stdio"),
+                            name: "本地 Echo 诊断 MCP",
+                            slug: "my_echo",
+                            description: "本地 stdio 子进程示例",
+                            command: "node",
+                            argsText: "dist/pool/downstreamEchoServer.js"
+                          })
+                        }
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                      >
+                        填充 stdio 示例
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...createEmptyForm("http"),
+                            name: "远程 Bearer HTTP MCP",
+                            slug: "remote_api",
+                            url: "https://example.com/mcp",
+                            authType: "bearer"
+                          })
+                        }
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                      >
+                        HTTP + Bearer 模板
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...createEmptyForm("http"),
+                            name: "OAuth 2.0 远程 MCP",
+                            slug: "oauth_mcp",
+                            url: "https://mcp.example.com/mcp",
+                            authType: "oauth",
+                            oauthGrantType: "authorization_code"
+                          })
+                        }
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                      >
+                        HTTP + OAuth 模板
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {modalTab === "json" ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-600">
+                    粘贴来自 Cursor / Claude Desktop / Cherry Studio 的标准{" "}
+                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">mcpServers</code> JSON，自动识别{" "}
+                    <code className="font-mono">stdio</code> / <code className="font-mono">http</code> 与{" "}
+                    <code className="font-mono">Authorization: Bearer</code> 请求头：
+                  </p>
+                  <textarea
+                    rows={10}
+                    value={jsonImportText}
+                    onChange={(e) => setJsonImportText(e.target.value)}
+                    placeholder={`{\n  "mcpServers": {\n    "my-github": {\n      "url": "https://api.githubcopilot.com/mcp/",\n      "headers": {\n        "Authorization": "Bearer ghp_xxxxx"\n      }\n    }\n  }\n}`}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-[#4D6BFE] focus:bg-white focus:outline-none"
+                  />
+                  {formError && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      {formError}
+                    </div>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("form")}
+                      className="rounded-xl border border-slate-200 px-4 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                    >
+                      返回表单
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleParseJsonImport}
+                      className="rounded-xl bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8]"
+                    >
+                      解析并填入表单
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form id="custom-mcp-form" onSubmit={(e) => void handleSaveServer(e)} className="space-y-5">
+                  {/* Basic Info */}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        服务名称 <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={64}
+                        value={form.name}
+                        onChange={(e) => setForm({ ...form, name: e.target.value })}
+                        placeholder="例如：我的 GitHub MCP"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-[#4D6BFE] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        工具前缀 slug（留空自动生成）
+                      </label>
+                      <input
+                        type="text"
+                        disabled={Boolean(editingServer)}
+                        value={form.slug}
+                        onChange={(e) => setForm({ ...form, slug: e.target.value })}
+                        placeholder="例如：my_github（工具将命名为 my_github__xxx）"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#4D6BFE] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">归属分类</label>
+                      <select
+                        value={form.domain}
+                        onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                      >
+                        {DOMAIN_OPTIONS.map((d) => (
+                          <option key={d.value} value={d.value}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">简介（辅助语义路由）</label>
+                      <input
+                        type="text"
+                        value={form.description}
+                        onChange={(e) => setForm({ ...form, description: e.target.value })}
+                        placeholder="简述该 MCP 提供的核心能力"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-[#4D6BFE] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Transport Selector */}
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-700">托管传输模式</label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {(
+                        [
+                          {
+                            id: "http",
+                            title: "HTTP 远程托管",
+                            desc: "Streamable HTTP / Legacy SSE",
+                            icon: <Globe className="h-4 w-4" />
+                          },
+                          {
+                            id: "stdio",
+                            title: "stdio 子进程托管",
+                            desc: "按需懒唤醒 · 闲置自动回收",
+                            icon: <Terminal className="h-4 w-4" />
+                          }
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={Boolean(editingServer)}
+                          onClick={() => setForm({ ...form, transport: opt.id })}
+                          className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${
+                            form.transport === opt.id
+                              ? "border-[#4D6BFE] bg-[#EEF2FF]/70 text-[#4D6BFE]"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                          } disabled:cursor-not-allowed disabled:opacity-70`}
+                        >
+                          {opt.icon}
+                          <div>
+                            <div className="text-xs font-semibold">{opt.title}</div>
+                            <div className="text-[11px] opacity-75">{opt.desc}</div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Transport Specific Fields */}
+                  {form.transport === "stdio" ? (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-1">
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            启动命令 command <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={form.command}
+                            onChange={(e) => setForm({ ...form, command: e.target.value })}
+                            placeholder="node / npx / python / uvx"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            启动参数 args（每行一个参数，或空格/JSON数组）
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={form.argsText}
+                            onChange={(e) => setForm({ ...form, argsText: e.target.value })}
+                            placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/data/workspace"}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            工作目录 cwd（可选）
+                          </label>
+                          <input
+                            type="text"
+                            value={form.cwd}
+                            onChange={(e) => setForm({ ...form, cwd: e.target.value })}
+                            placeholder="默认使用网关项目根目录"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            闲置休眠回收 TTL（秒）
+                          </label>
+                          <input
+                            type="number"
+                            min={10}
+                            max={1800}
+                            value={form.idleTtlSec}
+                            onChange={(e) => setForm({ ...form, idleTtlSec: e.target.value })}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Env KV Editor */}
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="text-xs font-medium text-slate-700">
+                            环境变量 env（敏感键自动加密保存）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm({ ...form, envRows: [...form.envRows, { key: "", value: "" }] })
+                            }
+                            className="text-xs font-medium text-[#4D6BFE] hover:underline"
+                          >
+                            + 添加环境变量
+                          </button>
+                        </div>
+                        <div className="space-y-1.5">
+                          {form.envRows.map((row, idx) => (
+                            <div key={idx} className="flex gap-2">
+                              <input
+                                type="text"
+                                value={row.key}
+                                onChange={(e) => {
+                                  const next = [...form.envRows];
+                                  next[idx] = { ...row, key: e.target.value };
+                                  setForm({ ...form, envRows: next });
+                                }}
+                                placeholder="ENV_KEY"
+                                className="w-2/5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                value={row.value}
+                                onChange={(e) => {
+                                  const next = [...form.envRows];
+                                  next[idx] = { ...row, value: e.target.value };
+                                  setForm({ ...form, envRows: next });
+                                }}
+                                placeholder="值"
+                                className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm({
+                                    ...form,
+                                    envRows: form.envRows.filter((_, i) => i !== idx)
+                                  })
+                                }
+                                className="rounded-lg px-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            MCP 端点 URL <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="url"
+                            required
+                            value={form.url}
+                            onChange={(e) => setForm({ ...form, url: e.target.value })}
+                            placeholder="https://mcp.example.com/mcp"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700">HTTP 协议</label>
+                          <select
+                            value={form.httpProtocol}
+                            onChange={(e) =>
+                              setForm({ ...form, httpProtocol: e.target.value as CustomHttpProtocol })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          >
+                            <option value="streamable-http">Streamable HTTP (推荐)</option>
+                            <option value="sse">Legacy SSE</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Custom Headers Editor */}
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="text-xs font-medium text-slate-700">
+                            额外请求头 Headers（可选，Bearer/OAuth 头由下方鉴权区自动注入）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm({
+                                ...form,
+                                headerRows: [...form.headerRows, { key: "", value: "" }]
+                              })
+                            }
+                            className="text-xs font-medium text-[#4D6BFE] hover:underline"
+                          >
+                            + 添加 Header
+                          </button>
+                        </div>
+                        <div className="space-y-1.5">
+                          {form.headerRows.map((row, idx) => (
+                            <div key={idx} className="flex gap-2">
+                              <input
+                                type="text"
+                                value={row.key}
+                                onChange={(e) => {
+                                  const next = [...form.headerRows];
+                                  next[idx] = { ...row, key: e.target.value };
+                                  setForm({ ...form, headerRows: next });
+                                }}
+                                placeholder="X-Custom-Header"
+                                className="w-2/5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                value={row.value}
+                                onChange={(e) => {
+                                  const next = [...form.headerRows];
+                                  next[idx] = { ...row, value: e.target.value };
+                                  setForm({ ...form, headerRows: next });
+                                }}
+                                placeholder="值"
+                                className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm({
+                                    ...form,
+                                    headerRows: form.headerRows.filter((_, i) => i !== idx)
+                                  })
+                                }
+                                className="rounded-lg px-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Authentication Mode Section */}
+                  <div className="space-y-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      下游服务鉴权方式（支持 Bearer Token 与 OAuth 2.0 / 2.1）
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: "none", label: "无需鉴权" },
+                          { id: "bearer", label: "Bearer Token" },
+                          { id: "oauth", label: "OAuth 2.0 / 2.1" }
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setForm({ ...form, authType: opt.id })}
+                          className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                            form.authType === opt.id
+                              ? "border-[#4D6BFE] bg-[#EEF2FF] text-[#4D6BFE]"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Bearer Auth Fields */}
+                    {form.authType === "bearer" && (
+                      <div className="space-y-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/40 p-4">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Bearer Token {!editingServer && <span className="text-rose-500">*</span>}
+                          </label>
+                          <input
+                            type="password"
+                            required={!editingServer || !editingServer.auth.hasBearerToken}
+                            value={form.bearerToken}
+                            onChange={(e) => setForm({ ...form, bearerToken: e.target.value })}
+                            placeholder={
+                              editingServer?.auth.hasBearerToken
+                                ? `已加密保存 (${editingServer.auth.bearerTokenMasked ?? "••••"})，留空则保持不变`
+                                : "输入下游 MCP 的 Bearer Token / API Key"
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+                        <div className="grid gap-2.5 sm:grid-cols-3">
+                          <div>
+                            <label className="mb-1 block text-[11px] text-slate-600">HTTP Header 名称</label>
+                            <input
+                              type="text"
+                              value={form.bearerHeaderName}
+                              onChange={(e) => setForm({ ...form, bearerHeaderName: e.target.value })}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-slate-600">Token 前缀</label>
+                            <input
+                              type="text"
+                              value={form.bearerPrefix}
+                              onChange={(e) => setForm({ ...form, bearerPrefix: e.target.value })}
+                              placeholder="Bearer"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-slate-600">
+                              stdio 注入环境变量名
+                            </label>
+                            <input
+                              type="text"
+                              value={form.bearerEnvVar}
+                              onChange={(e) => setForm({ ...form, bearerEnvVar: e.target.value })}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* OAuth 2.0 / 2.1 Fields */}
+                    {form.authType === "oauth" && (
+                      <div className="space-y-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/40 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="inline-flex rounded-lg bg-white p-0.5 text-xs ring-1 ring-slate-200">
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, oauthGrantType: "authorization_code" })}
+                              className={`rounded-md px-2.5 py-1 font-medium ${
+                                form.oauthGrantType === "authorization_code"
+                                  ? "bg-[#4D6BFE] text-white"
+                                  : "text-slate-600"
+                              }`}
+                            >
+                              Authorization Code + PKCE
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, oauthGrantType: "client_credentials" })}
+                              className={`rounded-md px-2.5 py-1 font-medium ${
+                                form.oauthGrantType === "client_credentials"
+                                  ? "bg-[#4D6BFE] text-white"
+                                  : "text-slate-600"
+                              }`}
+                            >
+                              Client Credentials (M2M)
+                            </button>
+                          </div>
+
+                          {form.transport === "http" && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDiscoverOAuth()}
+                              disabled={discovering}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#C7D2FE] bg-white px-2.5 py-1 text-[11px] font-medium text-[#4D6BFE] hover:bg-[#EEF2FF] disabled:opacity-50"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              {discovering ? "探测中…" : "自动发现 .well-known"}
+                            </button>
+                          )}
+                        </div>
+
+                        {form.oauthGrantType === "authorization_code" && (
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                              Authorization URL <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="url"
+                              required
+                              value={form.oauthAuthorizationUrl}
+                              onChange={(e) =>
+                                setForm({ ...form, oauthAuthorizationUrl: e.target.value })
+                              }
+                              placeholder="https://auth.example.com/oauth/authorize"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            />
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Token URL <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="url"
+                            required
+                            value={form.oauthTokenUrl}
+                            onChange={(e) => setForm({ ...form, oauthTokenUrl: e.target.value })}
+                            placeholder="https://auth.example.com/oauth/token"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                              Client ID <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={form.oauthClientId}
+                              onChange={(e) => setForm({ ...form, oauthClientId: e.target.value })}
+                              placeholder="OAuth Client ID"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                              Client Secret{" "}
+                              {form.oauthGrantType === "client_credentials" &&
+                                !editingServer?.auth.oauth?.hasClientSecret && (
+                                  <span className="text-rose-500">*</span>
+                                )}
+                            </label>
+                            <input
+                              type="password"
+                              required={
+                                form.oauthGrantType === "client_credentials" &&
+                                !editingServer?.auth.oauth?.hasClientSecret
+                              }
+                              value={form.oauthClientSecret}
+                              onChange={(e) => setForm({ ...form, oauthClientSecret: e.target.value })}
+                              placeholder={
+                                editingServer?.auth.oauth?.hasClientSecret
+                                  ? "已加密保存，留空保持不变"
+                                  : "PKCE 公共客户端可留空"
+                              }
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] text-slate-600">Scope（空格分隔，可选）</label>
+                            <input
+                              type="text"
+                              value={form.oauthScope}
+                              onChange={(e) => setForm({ ...form, oauthScope: e.target.value })}
+                              placeholder="mcp:tools read write"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-slate-600">
+                              {form.transport === "stdio" ? "stdio 注入环境变量名" : "Audience（可选）"}
+                            </label>
+                            {form.transport === "stdio" ? (
+                              <input
+                                type="text"
+                                value={form.oauthEnvVar}
+                                onChange={(e) => setForm({ ...form, oauthEnvVar: e.target.value })}
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              />
+                            ) : (
+                              <input
+                                type="text"
+                                value={form.oauthAudience}
+                                onChange={(e) => setForm({ ...form, oauthAudience: e.target.value })}
+                                placeholder="可选目标资源标识"
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        {form.oauthGrantType === "authorization_code" && (
+                          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-slate-700">
+                                OAuth 回调地址（请配置到上游 OAuth App 的 Redirect URI 白名单）：
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(callbackUrl);
+                                  setCopiedCallback(true);
+                                  setTimeout(() => setCopiedCallback(false), 1600);
+                                }}
+                                className="inline-flex items-center gap-1 font-medium text-[#4D6BFE] hover:underline"
+                              >
+                                {copiedCallback ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                {copiedCallback ? "已复制" : "复制"}
+                              </button>
+                            </div>
+                            <div className="mt-1 break-all font-mono text-[#4D6BFE]">{callbackUrl}</div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {!editingServer &&
+                    (form.authType !== "oauth" || form.oauthGrantType === "client_credentials") && (
+                      <label className="flex items-center gap-2 text-xs text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={form.autoSync}
+                          onChange={(e) => setForm({ ...form, autoSync: e.target.checked })}
+                          className="rounded border-slate-300 accent-[#4D6BFE]"
+                        />
+                        保存后立即握手连接并同步工具列表到我的私有语义索引
+                      </label>
+                    )}
+
+                  {formError && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+                      {formError}
+                    </div>
+                  )}
+                </form>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            {modalTab === "form" && (
+              <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  form="custom-mcp-form"
+                  disabled={saving}
+                  className="rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                >
+                  {saving ? "保存并处理中…" : editingServer ? "保存更改" : "确认添加"}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

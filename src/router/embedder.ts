@@ -309,11 +309,13 @@ export class LocalSemanticEmbedder {
    * Batch encodes all tool index documents into a single contiguous Float32Array matrix (N x dim).
    * Uses a content-hashed disk cache when running ONNX so subsequent boots are instant (<20ms).
    */
-  async embedDocuments(texts: string[]): Promise<Float32Array> {
+  async embedDocuments(texts: string[], options?: { skipDiskCache?: boolean }): Promise<Float32Array> {
     const n = texts.length;
     const dim = this.dimension;
+    if (n === 0) return new Float32Array(0);
     const root = getProjectRoot();
     const cacheDir = path.join(root, "models", ".cache");
+    const useDiskCache = !options?.skipDiskCache;
 
     if (this.backend !== "fallback-hash" && this.extractor) {
       const contentHash = crypto
@@ -323,7 +325,7 @@ export class LocalSemanticEmbedder {
         .slice(0, 16);
       const binPath = path.join(cacheDir, `tool_matrix_${contentHash}.f32`);
 
-      if (fs.existsSync(binPath)) {
+      if (useDiskCache && fs.existsSync(binPath)) {
         try {
           const buf = fs.readFileSync(binPath);
           if (buf.byteLength === n * dim * 4) {
@@ -358,11 +360,13 @@ export class LocalSemanticEmbedder {
         }
       }
 
-      try {
-        fs.mkdirSync(cacheDir, { recursive: true });
-        fs.writeFileSync(binPath, Buffer.from(matrix.buffer, matrix.byteOffset, matrix.byteLength));
-      } catch {
-        // ignore disk cache write errors
+      if (useDiskCache) {
+        try {
+          fs.mkdirSync(cacheDir, { recursive: true });
+          fs.writeFileSync(binPath, Buffer.from(matrix.buffer, matrix.byteOffset, matrix.byteLength));
+        } catch {
+          // ignore disk cache write errors
+        }
       }
       return matrix;
     }

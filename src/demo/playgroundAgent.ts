@@ -181,7 +181,7 @@ export class PlaygroundAgent {
             {
               role: "system",
               content:
-                "你是 LiteMCP-Router OPC 超级个体 AI 助手。请基于真实路由命中的工具与执行返回的 JSON 数据，用简洁专业的中文回复用户。"
+                "你是 LiteMCP-Router 智能工具路由助手。请基于真实路由命中的工具与执行返回的 JSON 数据，用简洁专业的中文回复用户。"
             },
             {
               role: "user",
@@ -209,13 +209,14 @@ export class PlaygroundAgent {
     const strategy = turn === 1 ? "turn1_zero_rtt_preroute" : "turn2_tail_soft_proxy";
     const queries = this.splitIntentQueries(req.message);
 
-    // 1. Real Hybrid Semantic Routing
+    // 1. Real Hybrid Semantic Routing (strictly scoped to global + current user's custom tools)
     const routeTrace = await this.runtime.router.route({
       queries,
       domain: req.domain,
       topK: 3,
       lastToolId: req.lastToolId,
-      enablePrewarm: true
+      enablePrewarm: true,
+      userId: req.authContext?.userId
     });
 
     // Record metered routing usage for the logged-in user
@@ -245,7 +246,7 @@ export class PlaygroundAgent {
     let executedTool: PlaygroundChatResponse["executedTool"] = null;
     if (routeTrace.candidates.length > 0) {
       const top = routeTrace.candidates[0];
-      const def = this.runtime.pool.getTool(top.toolId);
+      const def = this.runtime.pool.getToolForUser(top.toolId, req.authContext?.userId);
       if (def) {
         const sampleArgs = buildSampleArgsForTool(
           def.toolId,
@@ -342,7 +343,7 @@ export class PlaygroundAgent {
           : "多轮前缀冻结尾部软暴露（Prefix KV-Cache 100% 命中）";
 
       answer = [
-        `**[${modeTag}]** 混合语义路由器在 **${routeTrace.latencyMs}ms** 内从 **${routeTrace.totalTools}** 个 OPC 工具中精准锁定 Top-${routeTrace.candidates.length}：`,
+        `**[${modeTag}]** 混合语义路由器在 **${routeTrace.latencyMs}ms** 内从 **${routeTrace.totalTools}** 个已索引 MCP 工具中精准锁定 Top-${routeTrace.candidates.length}：`,
         topList,
         "",
         execNote,

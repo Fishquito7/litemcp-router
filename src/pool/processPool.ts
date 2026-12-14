@@ -1,11 +1,18 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { OAuthManager } from "../auth/oauthManager.js";
+import type { PlatformStore } from "../billing/platformStore.js";
 import { getProjectRoot } from "../config/loadConfig.js";
 import type {
+  ConfiguredCachedTool,
   ConfiguredDownstreamServer,
+  CustomMcpServerRecord,
+  JsonSchemaObject,
   RouterConfig,
   ServerRuntimeState,
   ServerStatusSnapshot,
@@ -29,6 +36,23 @@ interface RealServerHandle {
   toolIds: string[];
 }
 
+interface UserServerHandle {
+  key: string; // `${ownerUserId}:${serverId}`
+  ownerUserId: string;
+  serverId: string;
+  state: ServerRuntimeState;
+  client: Client | null;
+  transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport | null;
+  pid: number | null;
+  callCount: number;
+  lastActiveMs: number | null;
+  idleTtlMs: number;
+  wakeLatencyMs: number | null;
+  spawningPromise: Promise<void> | null;
+  authSignature: string;
+  tokenExpiresAtMs: number | null;
+}
+
 interface SandboxServerStats {
   callCount: number;
   lastActiveMs: number | null;
@@ -38,15 +62,20 @@ export type PoolStateListener = (snapshot: ServerStatusSnapshot) => void;
 
 export class SouthboundProcessPool {
   private readonly config: RouterConfig;
+  private readonly store?: PlatformStore;
+  private readonly oauth?: OAuthManager;
   private readonly sandboxCatalog: OpcSandboxCatalog;
   private readonly realServers = new Map<string, RealServerHandle>();
+  private readonly userHandles = new Map<string, UserServerHandle>();
   private readonly sandboxStats = new Map<string, SandboxServerStats>();
   private readonly toolRegistry = new Map<string, ToolDefinition>();
   private readonly listeners = new Set<PoolStateListener>();
   private reaperTimer: NodeJS.Timeout | null = null;
 
-  constructor(config: RouterConfig) {
+  constructor(config: RouterConfig, deps?: { store?: PlatformStore; oauth?: OAuthManager }) {
     this.config = config;
+    this.store = deps?.store;
+    this.oauth = deps?.oauth;
     this.sandboxCatalog = new OpcSandboxCatalog();
     this.initializeRegistry();
     this.startReaper();
@@ -492,6 +521,14 @@ export class SouthboundProcessPool {
         }
       }
     }
+    for (const handle of this.userHandles.values()) {
+      if (handle.state === "ready" && handle.lastActiveMs !== null) {
+        if (now - handle.lastActiveMs >= handle.idleTtlMs) {
+          const ok = await this.reapUserServer(handle.ownerUserId, handle.serverId);
+          if (ok) reaped.push(handle.key);
+        }
+      }
+    }
     return reaped;
   }
 
@@ -520,5 +557,514 @@ export class SouthboundProcessPool {
     for (const id of this.realServers.keys()) {
       await this.reapServer(id);
     }
+    for (const handle of Array.from(this.userHandles.values())) {
+      await this.reapUserServer(handle.ownerUserId, handle.serverId);
+    }
+  }
+
+  // =========================================================================
+  // User-Isolated Custom MCP Hosting (stdio & http, Bearer & OAuth 2.0)
+  // =========================================================================
+
+  private userHandleKey(userId: string, serverId: string): string {
+    return `${userId}:${serverId}`;
+  }
+
+  private emitUserServerState(server: CustomMcpServerRecord, handle: UserServerHandle): void {
+    const snap: ServerStatusSnapshot = {
+      id: server.id,
+      name: server.name,
+      domain: server.domain,
+      transport: server.transport,
+      source: "custom",
+      ownerUserId: server.ownerUserId,
+      state: handle.state,
+      pid: handle.pid,
+      toolCount: server.cachedTools.length,
+      callCount: server.callCount + handle.callCount,
+      lastActiveAt: handle.lastActiveMs ? new Date(handle.lastActiveMs).toISOString() : null,
+      idleTtlMs: handle.idleTtlMs,
+      wakeLatencyMs: handle.wakeLatencyMs,
+      description: server.description
+    };
+    for (const listener of this.listeners) {
+      try {
+        listener(snap);
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
+
+  private buildCustomToolDefinitions(server: CustomMcpServerRecord): ToolDefinition[] {
+    return server.cachedTools.map((cached) => {
+      const toolId = `${server.slug}__${cached.name}`;
+      const desc = cached.description || cached.name;
+      return {
+        toolId,
+        serverId: server.id,
+        originalName: cached.name,
+        domain: server.domain,
+        domainZh: DOMAIN_ZH_MAP[server.domain] ?? "自定义扩展",
+        description: desc,
+        summaryZh: desc.split(/[。\n]/)[0] || desc,
+        tagsZh: cached.tagsZh ?? [server.name, server.slug, cached.name, server.transport, "custom"],
+        inputSchema: cached.inputSchema,
+        source: server.transport,
+        ownerUserId: server.ownerUserId,
+        isCustom: true,
+        customServerId: server.id
+      };
+    });
+  }
+
+  getUserCustomTools(userId: string): ToolDefinition[] {
+    if (!this.store) return [];
+    const servers = this.store.getInternalCustomServersForUser(userId);
+    const list: ToolDefinition[] = [];
+    for (const srv of servers) {
+      if (!srv.enabled) continue;
+      list.push(...this.buildCustomToolDefinitions(srv));
+    }
+    return list;
+  }
+
+  getToolsForUser(userId?: string): ToolDefinition[] {
+    const base = this.getAllTools();
+    if (!userId) return base;
+    const custom = this.getUserCustomTools(userId);
+    return custom.length > 0 ? [...base, ...custom] : base;
+  }
+
+  getToolForUser(toolId: string, userId?: string): ToolDefinition | undefined {
+    if (userId) {
+      const customMatch = this.getUserCustomTools(userId).find((t) => t.toolId === toolId);
+      if (customMatch) return customMatch;
+    }
+    return this.toolRegistry.get(toolId);
+  }
+
+  getUserServerRuntime(userId: string, serverId: string): {
+    runtimeState: ServerRuntimeState;
+    pid: number | null;
+    wakeLatencyMs: number | null;
+    lastActiveAt: string | null;
+  } {
+    const handle = this.userHandles.get(this.userHandleKey(userId, serverId));
+    if (!handle) {
+      return {
+        runtimeState: "dormant",
+        pid: null,
+        wakeLatencyMs: null,
+        lastActiveAt: null
+      };
+    }
+    return {
+      runtimeState: handle.state,
+      pid: handle.pid,
+      wakeLatencyMs: handle.wakeLatencyMs,
+      lastActiveAt: handle.lastActiveMs ? new Date(handle.lastActiveMs).toISOString() : null
+    };
+  }
+
+  prewarmUserServer(userId: string, serverId: string): void {
+    if (!this.store) return;
+    const srv = this.store.getInternalCustomServerById(serverId, userId);
+    if (!srv || !srv.enabled) return;
+    const handle = this.userHandles.get(this.userHandleKey(userId, serverId));
+    if (handle && (handle.state === "ready" || handle.state === "spawning")) return;
+    void this.ensureUserServerReady(srv).catch((err) => {
+      logger.warn("ProcessPool", "Custom server prewarm failed", {
+        userId,
+        serverId,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    });
+  }
+
+  private async resolveCustomAuth(server: CustomMcpServerRecord): Promise<{
+    headers: Record<string, string>;
+    env: Record<string, string>;
+    authSignature: string;
+    tokenExpiresAtMs: number | null;
+  }> {
+    const headers: Record<string, string> = { ...(server.headers ?? {}) };
+    const env: Record<string, string> = { ...(server.env ?? {}) };
+    let tokenExpiresAtMs: number | null = null;
+
+    if (server.auth.type === "bearer" && server.auth.bearerToken) {
+      const headerName = server.auth.bearerHeaderName?.trim() || "Authorization";
+      const prefix = server.auth.bearerPrefix?.trim() ?? "Bearer";
+      headers[headerName] = prefix ? `${prefix} ${server.auth.bearerToken}` : server.auth.bearerToken;
+      const envKey = server.auth.bearerEnvVar?.trim() || "MCP_BEARER_TOKEN";
+      env[envKey] = server.auth.bearerToken;
+    } else if (server.auth.type === "oauth") {
+      if (!this.oauth || !this.store) {
+        throw new Error("OAuth 管理器未初始化");
+      }
+      const bundle = await this.oauth.ensureValidToken(server, (fresh) => {
+        this.store!.updateCustomServerOAuthTokens(server.id, server.ownerUserId, fresh);
+      });
+      const scheme = bundle.tokenType || "Bearer";
+      headers.Authorization = `${scheme} ${bundle.accessToken}`;
+      const envKey = server.auth.oauth?.oauthEnvVar?.trim() || "MCP_OAUTH_ACCESS_TOKEN";
+      env[envKey] = bundle.accessToken;
+      if (bundle.expiresAt) {
+        const parsedExp = Date.parse(bundle.expiresAt);
+        tokenExpiresAtMs = Number.isFinite(parsedExp) ? parsedExp : null;
+      }
+    }
+
+    const authSignature = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          transport: server.transport,
+          command: server.command,
+          args: server.args,
+          cwd: server.cwd,
+          url: server.url,
+          httpProtocol: server.httpProtocol,
+          headers,
+          env
+        })
+      )
+      .digest("hex");
+
+    return { headers, env, authSignature, tokenExpiresAtMs };
+  }
+
+  private getOrCreateUserHandle(server: CustomMcpServerRecord): UserServerHandle {
+    const key = this.userHandleKey(server.ownerUserId, server.id);
+    let handle = this.userHandles.get(key);
+    if (!handle) {
+      handle = {
+        key,
+        ownerUserId: server.ownerUserId,
+        serverId: server.id,
+        state: "dormant",
+        client: null,
+        transport: null,
+        pid: null,
+        callCount: 0,
+        lastActiveMs: null,
+        idleTtlMs: server.idleTtlMs || this.config.pool.defaultIdleTtlMs,
+        wakeLatencyMs: null,
+        spawningPromise: null,
+        authSignature: "",
+        tokenExpiresAtMs: null
+      };
+      this.userHandles.set(key, handle);
+    } else {
+      handle.idleTtlMs = server.idleTtlMs || this.config.pool.defaultIdleTtlMs;
+    }
+    return handle;
+  }
+
+  private async ensureUserServerReady(server: CustomMcpServerRecord): Promise<UserServerHandle> {
+    const resolved = await this.resolveCustomAuth(server);
+    const handle = this.getOrCreateUserHandle(server);
+
+    const tokenExpired =
+      handle.tokenExpiresAtMs !== null && handle.tokenExpiresAtMs - 60_000 <= Date.now();
+    const configChanged = handle.authSignature !== "" && handle.authSignature !== resolved.authSignature;
+
+    if (handle.state === "ready" && handle.client && !tokenExpired && !configChanged) {
+      return handle;
+    }
+
+    if (handle.state === "ready" && (tokenExpired || configChanged)) {
+      await this.reapUserServer(server.ownerUserId, server.id);
+    }
+
+    if (handle.spawningPromise) {
+      await handle.spawningPromise;
+      return handle;
+    }
+
+    handle.spawningPromise = (async () => {
+      const t0 = performance.now();
+      handle.state = "spawning";
+      this.emitUserServerState(server, handle);
+
+      try {
+        const client = new Client(
+          { name: "litemcp-router-user-host", version: "1.0.0" },
+          { capabilities: {} }
+        );
+
+        let transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport;
+
+        if (server.transport === "stdio") {
+          const root = getProjectRoot();
+          const rawCmd = server.command?.trim() || "";
+          if (!rawCmd) throw new Error("stdio 服务缺少启动命令");
+          const resolvedCmd = rawCmd === "node" ? process.execPath : rawCmd;
+          const cwd = server.cwd ? path.resolve(root, server.cwd) : root;
+          if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+            throw new Error(`工作目录不存在: ${cwd}`);
+          }
+
+          const mergedEnv: Record<string, string> = {};
+          for (const [k, v] of Object.entries(process.env)) {
+            if (typeof v === "string") mergedEnv[k] = v;
+          }
+          for (const [k, v] of Object.entries(resolved.env)) {
+            mergedEnv[k] = v;
+          }
+
+          transport = new StdioClientTransport({
+            command: resolvedCmd,
+            args: server.args ?? [],
+            cwd,
+            env: mergedEnv,
+            stderr: "pipe"
+          });
+          if (transport.stderr) {
+            transport.stderr.on("data", (chunk: Buffer) => {
+              const line = chunk.toString("utf8").trim();
+              if (line) {
+                logger.debug(`CustomStdio:${server.slug}`, line);
+              }
+            });
+          }
+        } else {
+          if (!server.url) throw new Error("HTTP 服务缺少端点 URL");
+          const endpointUrl = new URL(server.url);
+          const customHeaders = resolved.headers;
+
+          if (server.httpProtocol === "sse") {
+            const authFetch = (input: string | URL, init?: RequestInit): Promise<Response> => {
+              const mergedHeaders = new Headers(init?.headers);
+              for (const [k, v] of Object.entries(customHeaders)) {
+                mergedHeaders.set(k, v);
+              }
+              return fetch(input, { ...init, headers: mergedHeaders });
+            };
+            transport = new SSEClientTransport(endpointUrl, {
+              requestInit: { headers: customHeaders },
+              fetch: authFetch
+            });
+          } else {
+            transport = new StreamableHTTPClientTransport(endpointUrl, {
+              requestInit: Object.keys(customHeaders).length > 0 ? { headers: customHeaders } : undefined
+            });
+          }
+        }
+
+        const connectTimeout = new Promise<never>((_, reject) => {
+          const t = setTimeout(() => {
+            reject(new Error(`连接自定义 MCP 服务 "${server.name}" 超时 (15s)`));
+          }, 15_000);
+          t.unref();
+        });
+
+        await Promise.race([client.connect(transport), connectTimeout]);
+
+        handle.client = client;
+        handle.transport = transport;
+        handle.pid = transport instanceof StdioClientTransport ? transport.pid : null;
+        handle.state = "ready";
+        handle.wakeLatencyMs = Number((performance.now() - t0).toFixed(1));
+        handle.lastActiveMs = Date.now();
+        handle.authSignature = resolved.authSignature;
+        handle.tokenExpiresAtMs = resolved.tokenExpiresAtMs;
+
+        transport.onclose = () => {
+          if (handle.state !== "dormant") {
+            handle.state = "dormant";
+            handle.pid = null;
+            handle.client = null;
+            handle.transport = null;
+            this.emitUserServerState(server, handle);
+          }
+        };
+
+        logger.info("ProcessPool", "User custom MCP server connected", {
+          ownerUserId: server.ownerUserId,
+          serverId: server.id,
+          slug: server.slug,
+          transport: server.transport,
+          authType: server.auth.type,
+          pid: handle.pid,
+          wakeLatencyMs: handle.wakeLatencyMs
+        });
+        this.emitUserServerState(server, handle);
+      } catch (err) {
+        handle.state = "error";
+        handle.pid = null;
+        handle.client = null;
+        handle.transport = null;
+        this.emitUserServerState(server, handle);
+        throw err;
+      } finally {
+        handle.spawningPromise = null;
+      }
+    })();
+
+    await handle.spawningPromise;
+    return handle;
+  }
+
+  /**
+   * Connects to a user's custom MCP server (stdio or http, with Bearer/OAuth),
+   * runs real MCP `tools/list`, persists the discovered schemas, and reaps stdio back to dormant.
+   */
+  async syncUserServer(userId: string, serverId: string): Promise<{
+    server: CustomMcpServerRecord;
+    discoveredTools: ConfiguredCachedTool[];
+    wakeLatencyMs: number | null;
+  }> {
+    if (!this.store) {
+      throw new Error("PlatformStore 未绑定");
+    }
+    const server = this.store.getInternalCustomServerById(serverId, userId);
+    if (!server) {
+      throw new Error("未找到对应的自定义 MCP 服务或无权访问");
+    }
+
+    // Reap stale connection first so updated config / credentials take effect immediately
+    await this.reapUserServer(userId, serverId);
+
+    try {
+      const handle = await this.ensureUserServerReady(server);
+      if (!handle.client) {
+        throw new Error("自定义 MCP 客户端连接初始化失败");
+      }
+
+      const listRes = await handle.client.listTools();
+      const discoveredTools: ConfiguredCachedTool[] = (listRes.tools ?? []).map((rawTool) => {
+        const desc = rawTool.description?.trim() || `${server.name}: ${rawTool.name}`;
+        const schema = (rawTool.inputSchema ?? {
+          type: "object",
+          properties: {}
+        }) as JsonSchemaObject;
+        if (!schema.type) schema.type = "object";
+        if (!schema.properties) schema.properties = {};
+        return {
+          name: rawTool.name,
+          description: desc,
+          tagsZh: [server.name, server.slug, rawTool.name, server.transport],
+          inputSchema: schema
+        };
+      });
+
+      const wakeLatencyMs = handle.wakeLatencyMs;
+      const updated = this.store.updateCustomServerSyncResult(serverId, userId, {
+        cachedTools: discoveredTools,
+        lastSyncAt: new Date().toISOString(),
+        lastError: null
+      });
+
+      // Return stdio subprocess to dormant (0 MB RAM) after metadata sync
+      if (server.transport === "stdio") {
+        await this.reapUserServer(userId, serverId);
+      }
+
+      return {
+        server: updated ?? server,
+        discoveredTools,
+        wakeLatencyMs
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.updateCustomServerSyncResult(serverId, userId, {
+        lastError: msg
+      });
+      await this.reapUserServer(userId, serverId);
+      throw err;
+    }
+  }
+
+  async reapUserServer(userId: string, serverId: string): Promise<boolean> {
+    const key = this.userHandleKey(userId, serverId);
+    const handle = this.userHandles.get(key);
+    if (!handle) return false;
+    const wasActive = handle.state !== "dormant" || handle.client !== null || handle.transport !== null;
+    try {
+      await handle.client?.close();
+    } catch {
+      // ignore teardown errors
+    }
+    try {
+      await handle.transport?.close();
+    } catch {
+      // ignore teardown errors
+    }
+    handle.client = null;
+    handle.transport = null;
+    handle.pid = null;
+    handle.state = "dormant";
+    handle.authSignature = "";
+    handle.tokenExpiresAtMs = null;
+
+    const srv = this.store?.getInternalCustomServerById(serverId, userId);
+    if (srv && wasActive) {
+      this.emitUserServerState(srv, handle);
+    }
+    return wasActive;
+  }
+
+  async executeToolForUser(
+    toolId: string,
+    args: Record<string, unknown>,
+    userId?: string
+  ): Promise<unknown> {
+    const def = this.getToolForUser(toolId, userId);
+    if (!def) {
+      throw new Error(`Unknown tool_id: ${toolId}`);
+    }
+
+    if (!def.isCustom) {
+      return this.executeTool(toolId, args);
+    }
+
+    // Defense-in-depth strict tenant isolation
+    if (!userId || def.ownerUserId !== userId || !def.customServerId || !this.store) {
+      throw new Error(`Forbidden: tool '${toolId}' does not belong to current account`);
+    }
+
+    const server = this.store.getInternalCustomServerById(def.customServerId, userId);
+    if (!server) {
+      throw new Error(`Custom MCP server '${def.customServerId}' not found`);
+    }
+    if (!server.enabled) {
+      throw new Error(`Custom MCP server '${server.name}' is currently disabled`);
+    }
+
+    const handle = await this.ensureUserServerReady(server);
+    if (!handle.client) {
+      throw new Error(`Custom MCP server '${server.name}' failed to connect`);
+    }
+
+    handle.callCount += 1;
+    handle.lastActiveMs = Date.now();
+    this.store.incrementCustomServerCallCount(server.id, userId);
+
+    const response = await handle.client.callTool({
+      name: def.originalName,
+      arguments: args
+    });
+
+    handle.lastActiveMs = Date.now();
+    this.emitUserServerState(server, handle);
+
+    const content = Array.isArray(response.content) ? response.content : [];
+    const firstText = content.find(
+      (item: unknown): item is { type: "text"; text: string } =>
+        typeof item === "object" &&
+        item !== null &&
+        (item as { type?: string }).type === "text" &&
+        typeof (item as { text?: unknown }).text === "string"
+    );
+
+    if (firstText) {
+      try {
+        return JSON.parse(firstText.text);
+      } catch {
+        return { text: firstText.text };
+      }
+    }
+    return response;
   }
 }

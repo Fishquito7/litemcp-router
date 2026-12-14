@@ -15,7 +15,13 @@ import {
   X
 } from "lucide-react";
 import { apiFetch, getCurrentShanghaiMonth, shiftMonth } from "../lib/api";
-import type { AdminApiKeyItem, AdminOverviewResponse, AdminUserItem, UsageRecord } from "../types";
+import type {
+  AdminApiKeyItem,
+  AdminCustomServerItem,
+  AdminOverviewResponse,
+  AdminUserItem,
+  UsageRecord
+} from "../types";
 
 interface AdminPanelProps {
   currentAdminId: string;
@@ -27,6 +33,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [allKeys, setAllKeys] = useState<AdminApiKeyItem[]>([]);
+  const [allServers, setAllServers] = useState<AdminCustomServerItem[]>([]);
   const [logs, setLogs] = useState<UsageRecord[]>([]);
   const [filterUserId, setFilterUserId] = useState("");
   const [filterTool, setFilterTool] = useState("");
@@ -43,15 +50,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
       if (filterUserId) logParams.set("userId", filterUserId);
       if (filterTool.trim()) logParams.set("toolId", filterTool.trim());
 
-      const [ov, us, ks, lg] = await Promise.all([
+      const [ov, us, ks, srvs, lg] = await Promise.all([
         apiFetch<AdminOverviewResponse>(`/api/admin/overview?month=${encodeURIComponent(month)}`),
         apiFetch<{ ok: boolean; users: AdminUserItem[] }>("/api/admin/users"),
         apiFetch<{ ok: boolean; keys: AdminApiKeyItem[] }>("/api/admin/keys"),
+        apiFetch<{ ok: boolean; servers: AdminCustomServerItem[] }>("/api/admin/servers"),
         apiFetch<{ ok: boolean; logs: UsageRecord[] }>(`/api/admin/usage/logs?${logParams.toString()}`)
       ]);
       setOverview(ov);
       setUsers(us.users ?? []);
       setAllKeys(ks.keys ?? []);
+      setAllServers(srvs.servers ?? []);
       setLogs(lg.logs ?? []);
     } catch (err) {
       setMessage(`加载失败：${err instanceof Error ? err.message : String(err)}`);
@@ -260,6 +269,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
               <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-500">
                 <th className="px-5 py-3 font-medium">队员 / 角色</th>
                 <th className="px-3 py-3 font-medium text-right">活跃 Key</th>
+                <th className="px-3 py-3 font-medium text-right">托管 MCP</th>
                 <th className="px-3 py-3 font-medium text-right">总调用</th>
                 <th className="px-3 py-3 font-medium text-right">计费 Tokens</th>
                 <th className="px-3 py-3 font-medium text-right">累计消费</th>
@@ -287,6 +297,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
                   </td>
                   <td className="px-3 py-3 text-right font-mono text-slate-600">
                     {u.activeKeyCount}/{u.totalKeyCount}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono text-slate-600">
+                    {u.customServerCount ?? 0}
                   </td>
                   <td className="px-3 py-3 text-right font-mono font-semibold text-slate-800">
                     {u.totalRequests.toLocaleString()}
@@ -356,6 +369,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* All Team Custom Hosted MCP Servers (Sanitized Metadata Only) */}
+      <div className="ds-card overflow-hidden rounded-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <h3 className="text-sm font-semibold text-slate-900">
+            队员自定义托管 MCP 清单（共 {allServers.length} 个 · 密钥已脱敏隔离）
+          </h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-500">
+                <th className="px-5 py-2.5 font-medium">所属队员</th>
+                <th className="px-3 py-2.5 font-medium">服务名称 / 前缀</th>
+                <th className="px-3 py-2.5 font-medium">传输 / 鉴权</th>
+                <th className="px-3 py-2.5 font-medium text-right">工具数</th>
+                <th className="px-3 py-2.5 font-medium text-right">累计调用</th>
+                <th className="px-5 py-2.5 font-medium text-right">运行态</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 tabular-nums">
+              {allServers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-400">
+                    暂无队员托管自定义 MCP 服务
+                  </td>
+                </tr>
+              ) : (
+                allServers.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50">
+                    <td className="px-5 py-2.5 font-medium text-slate-900">{s.ownerUsername}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="font-medium text-slate-800">{s.name}</div>
+                      <div className="font-mono text-[10px] text-slate-400">{s.slug}__*</div>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600">
+                      {s.transport.toUpperCase()} · {s.auth.type.toUpperCase()}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono text-slate-700">{s.toolCount}</td>
+                    <td className="px-3 py-2.5 text-right font-mono text-slate-700">{s.callCount}</td>
+                    <td className="px-5 py-2.5 text-right font-mono text-[11px] text-slate-500">
+                      {s.runtimeState === "ready"
+                        ? s.pid
+                          ? `READY (PID ${s.pid})`
+                          : "CONNECTED"
+                        : "DORMANT"}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

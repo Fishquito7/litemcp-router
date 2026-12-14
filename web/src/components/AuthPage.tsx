@@ -70,7 +70,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
           LiteMCP-Router 开放平台
         </h1>
         <p className="mt-1.5 text-sm text-slate-500">
-          面向 OPC 超级个体的双栈语义 MCP 路由网关 · 多租户 API 计费与控制台
+          双栈语义 MCP 路由网关 · 多租户自定义工具托管与 API 按量计费平台
         </p>
       </div>
 
@@ -146,7 +146,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@opc.cn"
+                      placeholder="name@company.cn"
                       className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
                     />
                   </div>
@@ -218,7 +218,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
       </div>
 
       <p className="mt-6 text-xs text-slate-400">
-        上海市青年 OPC 创新创业大赛 · AI工具与基础技术赛道
+        LiteMCP-Router · 多租户 MCP 语义路由与工具托管开放平台
       </p>
     </div>
   );

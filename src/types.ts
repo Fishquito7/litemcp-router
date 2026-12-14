@@ -49,6 +49,130 @@ export interface ToolDefinition {
   inputSchema: JsonSchemaObject;
   source: "sandbox" | "stdio" | "http";
   returnsLargePayload?: boolean;
+  ownerUserId?: string;
+  isCustom?: boolean;
+  customServerId?: string;
+}
+
+export type CustomServerTransport = "stdio" | "http";
+export type CustomHttpProtocol = "streamable-http" | "sse";
+export type CustomAuthType = "none" | "bearer" | "oauth";
+export type OAuthGrantMode = "client_credentials" | "authorization_code";
+export type OAuthConnectionStatus = "unconfigured" | "needs_auth" | "connected" | "expired";
+
+export interface CustomServerOAuthConfig {
+  grantType: OAuthGrantMode;
+  authorizationUrl?: string;
+  tokenUrl?: string;
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
+  audience?: string;
+  redirectUri?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  tokenType?: string;
+  expiresAt?: string | null;
+  oauthEnvVar?: string;
+}
+
+export interface CustomServerAuthConfig {
+  type: CustomAuthType;
+  bearerToken?: string;
+  bearerHeaderName?: string;
+  bearerPrefix?: string;
+  bearerEnvVar?: string;
+  oauth?: CustomServerOAuthConfig;
+}
+
+export interface CustomMcpServerRecord {
+  id: string;
+  ownerUserId: string;
+  slug: string;
+  name: string;
+  description: string;
+  domain: OpcDomain;
+  transport: CustomServerTransport;
+  enabled: boolean;
+  // stdio options
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  idleTtlMs: number;
+  // http options
+  url?: string;
+  httpProtocol?: CustomHttpProtocol;
+  headers?: Record<string, string>;
+  // Auth
+  auth: CustomServerAuthConfig;
+  // Synced tools
+  cachedTools: ConfiguredCachedTool[];
+  lastSyncAt: string | null;
+  lastError: string | null;
+  callCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicCustomServerAuth {
+  type: CustomAuthType;
+  hasBearerToken: boolean;
+  bearerTokenMasked?: string;
+  bearerHeaderName?: string;
+  bearerPrefix?: string;
+  bearerEnvVar?: string;
+  oauth?: {
+    grantType: OAuthGrantMode;
+    authorizationUrl?: string;
+    tokenUrl?: string;
+    clientId?: string;
+    hasClientSecret: boolean;
+    scope?: string;
+    audience?: string;
+    redirectUri?: string;
+    oauthEnvVar?: string;
+    status: OAuthConnectionStatus;
+    hasRefreshToken: boolean;
+    expiresAt: string | null;
+  };
+}
+
+export interface PublicCustomMcpServer {
+  id: string;
+  ownerUserId: string;
+  slug: string;
+  name: string;
+  description: string;
+  domain: OpcDomain;
+  transport: CustomServerTransport;
+  enabled: boolean;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  idleTtlMs: number;
+  url?: string;
+  httpProtocol?: CustomHttpProtocol;
+  headers?: Record<string, string>;
+  auth: PublicCustomServerAuth;
+  toolCount: number;
+  tools: Array<{
+    toolId: string;
+    name: string;
+    description: string;
+    inputSchema: JsonSchemaObject;
+  }>;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  callCount: number;
+  createdAt: string;
+  updatedAt: string;
+  // Live runtime status merged by HTTP layer
+  runtimeState?: ServerRuntimeState;
+  pid?: number | null;
+  wakeLatencyMs?: number | null;
+  lastActiveAt?: string | null;
 }
 
 export interface SandboxServerMeta {
@@ -133,7 +257,8 @@ export interface ServerStatusSnapshot {
   name: string;
   domain: OpcDomain;
   transport: "sandbox" | "stdio" | "http";
-  source: "sandbox" | "real";
+  source: "sandbox" | "real" | "custom";
+  ownerUserId?: string;
   state: ServerRuntimeState;
   pid: number | null;
   toolCount: number;

@@ -3,6 +3,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
+import { OAuthManager } from "../auth/oauthManager.js";
 import { PlatformStore } from "../billing/platformStore.js";
 import { ArgValidator } from "../optimizer/argValidator.js";
 import { PayloadPruner } from "../optimizer/payloadPruner.js";
@@ -39,7 +40,7 @@ export const PROXY_META_TOOLS = sortKeysDeep([
         domain: {
           type: "string",
           enum: ["dev", "manufacturing", "agriculture", "tourism", "aigc", "ecommerce", "finance"],
-          description: "Optional OPC domain filter"
+          description: "Optional category domain filter"
         },
         top_k: {
           type: "integer",
@@ -99,6 +100,7 @@ export interface McpSessionState {
 export class GatewayRuntime {
   readonly config: RouterConfig;
   readonly store: PlatformStore;
+  readonly oauth: OAuthManager;
   readonly pool: SouthboundProcessPool;
   readonly distiller: SchemaDistiller;
   readonly validator: ArgValidator;
@@ -111,7 +113,8 @@ export class GatewayRuntime {
   constructor(config: RouterConfig, options?: { storePath?: string; store?: PlatformStore }) {
     this.config = config;
     this.store = options?.store ?? new PlatformStore({ storePath: options?.storePath });
-    this.pool = new SouthboundProcessPool(config);
+    this.oauth = new OAuthManager();
+    this.pool = new SouthboundProcessPool(config, { store: this.store, oauth: this.oauth });
     this.distiller = new SchemaDistiller();
     this.validator = new ArgValidator(this.distiller);
     this.pruner = new PayloadPruner({
@@ -288,8 +291,8 @@ export class GatewayRuntime {
       };
     }
 
-    // 2. Look up registered tool
-    const tool = this.pool.getTool(toolId);
+    // 2. Look up registered tool (strictly scoped to global catalog + current user's custom tools)
+    const tool = this.pool.getToolForUser(toolId, authContext?.userId);
     if (!tool) {
       const msg = `Tool '${toolId}' is not registered. Call search_tools first to discover valid tool_id values.`;
       return {
@@ -363,8 +366,8 @@ export class GatewayRuntime {
       };
     }
 
-    // 4. Execute through SouthboundProcessPool (lazy-waking real stdio/HTTP server if dormant)
-    const rawResult = await this.pool.executeTool(toolId, args);
+    // 4. Execute through SouthboundProcessPool (lazy-waking built-in or user-isolated custom MCP server)
+    const rawResult = await this.pool.executeToolForUser(toolId, args, authContext?.userId);
 
     // 5. Update Markov co-occurrence transition graph for the session
     const session = this.sessions.get(sessionId);
@@ -522,7 +525,8 @@ export class GatewayRuntime {
           domain,
           topK,
           lastToolId: session.lastToolId,
-          enablePrewarm: true
+          enablePrewarm: true,
+          userId: authContext?.userId
         });
 
         session.turnCount += 1;

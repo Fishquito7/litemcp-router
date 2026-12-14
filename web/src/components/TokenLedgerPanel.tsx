@@ -120,7 +120,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              {turns} 轮 OPC 跨领域长对话 KV-Cache 累计等效 Token 与人民币成本曲线
+              {turns} 轮跨领域长对话 KV-Cache 累计等效 Token 与人民币成本曲线
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
               基于 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[#4D6BFE]">js-tiktoken</code> 实测全量 Schema 基线（

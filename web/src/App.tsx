@@ -20,8 +20,8 @@ import { ArenaCompare } from "./components/ArenaCompare";
 import { AuthPage } from "./components/AuthPage";
 import { BillingPanel } from "./components/BillingPanel";
 import { JudgeConnectModal } from "./components/JudgeConnectModal";
-import { OpcRolePacks } from "./components/OpcRolePacks";
 import { RouteTraceView } from "./components/RouteTraceView";
+import { ToolsHubPanel } from "./components/ToolsHubPanel";
 import { UsagePanel } from "./components/UsagePanel";
 import {
   apiFetch,
@@ -156,13 +156,13 @@ export default function App() {
   const primaryNav: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
     { id: "usage", label: "用量信息", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "keys", label: "API keys", icon: <KeyRound className="h-4 w-4" /> },
-    { id: "billing", label: "余额与计价", icon: <Wallet className="h-4 w-4" /> }
+    { id: "billing", label: "充值与计价", icon: <Wallet className="h-4 w-4" /> }
   ];
 
   const workbenchNav: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+    { id: "packs", label: "工具与 MCP 托管", icon: <Boxes className="h-4 w-4" /> },
     { id: "arena", label: "在线实测台", icon: <Zap className="h-4 w-4" /> },
-    { id: "router", label: "路由解剖台", icon: <Cpu className="h-4 w-4" /> },
-    { id: "packs", label: "OPC 工具池", icon: <Boxes className="h-4 w-4" /> }
+    { id: "router", label: "路由解剖台", icon: <Cpu className="h-4 w-4" /> }
   ];
 
   const renderSidebarContent = () => (
@@ -178,7 +178,7 @@ export default function App() {
               LiteMCP-Router
             </div>
             <div className="truncate text-[10px] font-medium text-slate-400">
-              OPC 开放平台
+              MCP 开放平台
             </div>
           </div>
         </div>
@@ -406,8 +406,9 @@ export default function App() {
           )}
           {activeTab === "router" && <RouteTraceView />}
           {activeTab === "packs" && (
-            <OpcRolePacks
-              data={packs}
+            <ToolsHubPanel
+              packs={packs}
+              refreshSignal={refreshSignal}
               onRefresh={() => {
                 void fetchDashboardData();
                 setRefreshSignal((s) => s + 1);
