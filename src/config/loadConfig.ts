@@ -35,6 +35,12 @@ export function loadRouterConfig(customPath?: string): RouterConfig {
       parsed.router.downloadTimeoutMs = val;
     }
   }
+  if (process.env.ROUTER_MIN_CONFIDENCE) {
+    const val = Number(process.env.ROUTER_MIN_CONFIDENCE);
+    if (Number.isFinite(val) && val >= 0 && val <= 1) {
+      parsed.router.minConfidenceThreshold = val;
+    }
+  }
   if (process.env.POOL_IDLE_TTL_MS) {
     const val = Number(process.env.POOL_IDLE_TTL_MS);
     if (Number.isFinite(val) && val > 0) {

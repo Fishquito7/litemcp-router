@@ -122,12 +122,36 @@ export interface EmbedderInitOptions {
   stdioFastBoot?: boolean;
 }
 
+export interface EmbedCalibrationProfile {
+  pooling: "mean" | "cls";
+  queryPrefix: string;
+  documentPrefix: string;
+  vecNoiseFloor: number;
+  vecCeiling: number;
+}
+
+interface RouterEmbedMetaFile {
+  label?: string;
+  pooling?: "mean" | "cls";
+  queryPrefix?: string;
+  documentPrefix?: string;
+  vecNoiseFloor?: number;
+  vecCeiling?: number;
+}
+
 export class LocalSemanticEmbedder {
   private readonly config: RouterConfig;
   private backend: EmbedBackend = "fallback-hash";
   private dimension = FALLBACK_DIM;
   private extractor: FeatureExtractionPipeline | null = null;
   private modelLabel = "fallback-hash-512d";
+  private calibration: EmbedCalibrationProfile = {
+    pooling: "cls",
+    queryPrefix: "",
+    documentPrefix: "",
+    vecNoiseFloor: 0.16,
+    vecCeiling: 0.50
+  };
   private readonly queryCache = new Map<string, Float32Array>();
 
   constructor(config: RouterConfig) {
@@ -144,6 +168,10 @@ export class LocalSemanticEmbedder {
 
   getModelLabel(): string {
     return this.modelLabel;
+  }
+
+  getCalibrationProfile(): EmbedCalibrationProfile {
+    return { ...this.calibration };
   }
 
   private hasLocalOnnxModel(dir: string): boolean {
@@ -163,6 +191,66 @@ export class LocalSemanticEmbedder {
     return this.hasLocalOnnxModel(modelDir);
   }
 
+  private resolveModelMeta(modelPathOrId: string, isLocalDir: boolean): {
+    labelOverride?: string;
+    calibration: EmbedCalibrationProfile;
+  } {
+    if (isLocalDir) {
+      const metaPath = path.join(modelPathOrId, "router_embed_meta.json");
+      if (fs.existsSync(metaPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as RouterEmbedMetaFile;
+          return {
+            labelOverride: parsed.label,
+            calibration: {
+              pooling: parsed.pooling === "mean" ? "mean" : "cls",
+              queryPrefix: typeof parsed.queryPrefix === "string" ? parsed.queryPrefix : "",
+              documentPrefix: typeof parsed.documentPrefix === "string" ? parsed.documentPrefix : "",
+              vecNoiseFloor: typeof parsed.vecNoiseFloor === "number" ? parsed.vecNoiseFloor : 0.848,
+              vecCeiling: typeof parsed.vecCeiling === "number" ? parsed.vecCeiling : 0.92
+            }
+          };
+        } catch {
+          // fallback to heuristic detection
+        }
+      }
+    }
+
+    const lower = modelPathOrId.toLowerCase();
+    if (lower.includes("e5")) {
+      return {
+        calibration: {
+          pooling: "mean",
+          queryPrefix: "query: ",
+          documentPrefix: "passage: ",
+          vecNoiseFloor: 0.848,
+          vecCeiling: 0.92
+        }
+      };
+    }
+    if (lower.includes("minilm") || lower.includes("granite") || lower.includes("gte")) {
+      return {
+        calibration: {
+          pooling: "mean",
+          queryPrefix: "",
+          documentPrefix: "",
+          vecNoiseFloor: 0.45,
+          vecCeiling: 0.80
+        }
+      };
+    }
+    // Default BGE profile (bge-small-zh-v1.5 etc.)
+    return {
+      calibration: {
+        pooling: "cls",
+        queryPrefix: "",
+        documentPrefix: "",
+        vecNoiseFloor: 0.48,
+        vecCeiling: 0.78
+      }
+    };
+  }
+
   async init(options?: EmbedderInitOptions): Promise<void> {
     const root = getProjectRoot();
     const localModelDir = path.resolve(root, this.config.router.localModelDir);
@@ -170,14 +258,17 @@ export class LocalSemanticEmbedder {
     const remoteModelId = this.config.router.remoteModelId;
     const offlineOnly = process.env.EMBED_OFFLINE_ONLY === "1";
 
-    // Priority 1: Local fine-tuned INT8 ONNX model directory
+    // Priority 1: Local pruned / fine-tuned INT8 ONNX model directory
     if (this.hasLocalOnnxModel(localModelDir)) {
+      const meta = this.resolveModelMeta(localModelDir, true);
       const ok = await this.tryLoadTransformersModel(localModelDir, {
         localFilesOnly: true,
+        isLocalDir: true,
         cacheDir,
         timeoutMs: 15000,
         backendName: "local-onnx-q8",
-        label: `local:${path.basename(localModelDir)}`
+        label: meta.labelOverride ?? `local:${path.basename(localModelDir)}`,
+        calibration: meta.calibration
       });
       if (ok) return;
     }
@@ -185,14 +276,17 @@ export class LocalSemanticEmbedder {
     // Priority 2: Cached or HF-Mirror remote INT8 ONNX model
     if (!offlineOnly) {
       const alreadyCached = this.isRemoteModelCached(cacheDir, remoteModelId);
+      const meta = this.resolveModelMeta(remoteModelId, false);
       // In stdio mode, only load ONNX synchronously if already cached on disk so initialize never times out!
       if (alreadyCached || !options?.stdioFastBoot) {
         const ok = await this.tryLoadTransformersModel(remoteModelId, {
           localFilesOnly: alreadyCached,
+          isLocalDir: false,
           cacheDir,
           timeoutMs: alreadyCached ? 15000 : this.config.router.downloadTimeoutMs,
           backendName: "hf-onnx-q8",
-          label: `${remoteModelId} (q8)`
+          label: `${remoteModelId} (q8)`,
+          calibration: meta.calibration
         });
         if (ok) return;
       } else {
@@ -206,6 +300,13 @@ export class LocalSemanticEmbedder {
     this.backend = "fallback-hash";
     this.dimension = FALLBACK_DIM;
     this.modelLabel = "fallback-hash-512d";
+    this.calibration = {
+      pooling: "cls",
+      queryPrefix: "",
+      documentPrefix: "",
+      vecNoiseFloor: 0.16,
+      vecCeiling: 0.50
+    };
     logger.info("Embedder", "Initialized with zero-network fallback-hash embedder", {
       backend: this.backend,
       dim: this.dimension
@@ -216,10 +317,12 @@ export class LocalSemanticEmbedder {
     modelPathOrId: string,
     opts: {
       localFilesOnly: boolean;
+      isLocalDir: boolean;
       cacheDir: string;
       timeoutMs: number;
       backendName: EmbedBackend;
       label: string;
+      calibration: EmbedCalibrationProfile;
     }
   ): Promise<boolean> {
     try {
@@ -233,13 +336,22 @@ export class LocalSemanticEmbedder {
 
       fs.mkdirSync(opts.cacheDir, { recursive: true });
 
+      // For local directories on Windows/POSIX, set localModelPath to parent dir and pass basename
+      let pipelineTarget = modelPathOrId;
+      if (opts.isLocalDir) {
+        hfEnv.localModelPath = path.dirname(modelPathOrId) + path.sep;
+        pipelineTarget = path.basename(modelPathOrId);
+      }
+
       logger.info("Embedder", "Loading ONNX INT8 semantic model", {
-        model: modelPathOrId,
+        model: opts.label,
+        target: pipelineTarget,
+        pooling: opts.calibration.pooling,
         localFilesOnly: opts.localFilesOnly,
-        remoteHost: hfEnv.remoteHost
+        remoteHost: opts.isLocalDir ? "local-fs" : hfEnv.remoteHost
       });
 
-      const loadPromise = hf.pipeline("feature-extraction", modelPathOrId, {
+      const loadPromise = hf.pipeline("feature-extraction", pipelineTarget, {
         dtype: "q8",
         local_files_only: opts.localFilesOnly,
         progress_callback: () => {
@@ -257,19 +369,23 @@ export class LocalSemanticEmbedder {
       const pipe = await Promise.race([loadPromise, timeoutPromise]);
 
       // Probe dimension with a tiny warmup inference
-      const probe = await pipe("测试语义向量", { pooling: "cls", normalize: true });
+      const probeText = `${opts.calibration.queryPrefix}测试语义向量`;
+      const probe = await pipe(probeText, { pooling: opts.calibration.pooling, normalize: true });
       const dim = probe.dims[probe.dims.length - 1] ?? probe.data.length;
 
       this.extractor = pipe;
       this.backend = opts.backendName;
       this.dimension = dim;
       this.modelLabel = opts.label;
+      this.calibration = opts.calibration;
       this.queryCache.clear();
 
       logger.info("Embedder", "ONNX INT8 model ready", {
         backend: this.backend,
         model: this.modelLabel,
-        dim: this.dimension
+        dim: this.dimension,
+        pooling: this.calibration.pooling,
+        queryPrefix: this.calibration.queryPrefix
       });
       return true;
     } catch (err) {
@@ -282,14 +398,14 @@ export class LocalSemanticEmbedder {
   }
 
   async embedQuery(text: string): Promise<Float32Array> {
-    const key = `${this.backend}:${text}`;
+    const key = `${this.backend}:${this.modelLabel}:${text}`;
     const cached = this.queryCache.get(key);
     if (cached) return cached;
 
     let result: Float32Array;
     if (this.extractor && this.backend !== "fallback-hash") {
-      // BGE zh models perform best with cls pooling + L2 normalize
-      const out = await this.extractor(text, { pooling: "cls", normalize: true });
+      const prefixed = this.calibration.queryPrefix ? `${this.calibration.queryPrefix}${text}` : text;
+      const out = await this.extractor(prefixed, { pooling: this.calibration.pooling, normalize: true });
       const raw = out.data;
       result = raw instanceof Float32Array ? new Float32Array(raw) : Float32Array.from(raw);
       l2Normalize(result);
@@ -318,9 +434,11 @@ export class LocalSemanticEmbedder {
     const useDiskCache = !options?.skipDiskCache;
 
     if (this.backend !== "fallback-hash" && this.extractor) {
+      const docPrefix = this.calibration.documentPrefix;
+      const pooling = this.calibration.pooling;
       const contentHash = crypto
         .createHash("sha256")
-        .update(`${this.backend}|${this.modelLabel}|${dim}|${texts.join("\n")}`)
+        .update(`${this.backend}|${this.modelLabel}|${pooling}|${docPrefix}|${dim}|${texts.join("\n")}`)
         .digest("hex")
         .slice(0, 16);
       const binPath = path.join(cacheDir, `tool_matrix_${contentHash}.f32`);
@@ -345,8 +463,8 @@ export class LocalSemanticEmbedder {
       const matrix = new Float32Array(n * dim);
       const batchSize = 24;
       for (let i = 0; i < n; i += batchSize) {
-        const slice = texts.slice(i, i + batchSize);
-        const out = await this.extractor(slice, { pooling: "cls", normalize: true });
+        const slice = texts.slice(i, i + batchSize).map((t) => (docPrefix ? `${docPrefix}${t}` : t));
+        const out = await this.extractor(slice, { pooling, normalize: true });
         const raw = out.data;
         for (let b = 0; b < slice.length; b++) {
           const offsetSrc = b * dim;

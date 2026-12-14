@@ -206,6 +206,51 @@ export class HybridSemanticRouter {
     this.markov.recordTransition(prevToolId, nextToolId);
   }
 
+  private computeCalibratedConfidence(params: {
+    vectorScore: number;
+    meanCos: number;
+    stdCos: number;
+    sampleCount: number;
+    bm25Score: number;
+  }): number {
+    const { vectorScore, meanCos, stdCos, sampleCount, bm25Score } = params;
+    const cal = this.embedder.getCalibrationProfile();
+    const span = Math.max(0.02, cal.vecCeiling - cal.vecNoiseFloor);
+
+    // 1. Calibrated absolute semantic similarity [0..1]
+    const vecAbs = Math.max(0, Math.min(1, (vectorScore - cal.vecNoiseFloor) / span));
+
+    // 2. Distributional peak salience (z-score above catalog background)
+    const hasStats = sampleCount >= 15 && stdCos > 1e-6;
+    const z = hasStats ? (vectorScore - meanCos) / stdCos : vecAbs * 4.4;
+    const vecZ = Math.max(0, Math.min(1, (z - 1.8) / 2.6));
+
+    // 3. Semantic confidence requires above-floor cosine reinforced by peak salience
+    const semConf = vecAbs > 0 ? vecAbs * (0.55 + 0.45 * vecZ) : 0;
+
+    // 4. Calibrated BM25 lexical evidence (deadzone < 65 filters accidental 1-word noise)
+    const bmEff = Math.max(0, bm25Score - 65);
+    const bmConf = bmEff / (bmEff + 180);
+
+    // 5. Dual-signal fusion
+    let conf = 0.52 * semConf + 0.48 * bmConf;
+
+    // 5a. Pure-semantic cross-lingual rescue (Zh -> En queries with 0 BM25 overlap)
+    if (vecAbs >= 0.50 && z >= 3.7) {
+      conf = Math.max(conf, semConf * 0.90);
+    }
+    // 5b. Strong lexical + statistical semantic outlier rescue (En query on Zh-majority catalog)
+    if (bmConf >= 0.50 && z >= 3.2 && vectorScore >= cal.vecNoiseFloor - 0.03) {
+      conf = Math.max(conf, 0.40 + 0.48 * bmConf);
+    }
+    // 5c. Dual-path consensus boost when BOTH semantic & lexical agree on the same tool
+    if (bmConf >= 0.28 && vecAbs >= 0.25) {
+      conf = Math.min(0.99, conf + 0.16 * Math.sqrt(bmConf * Math.max(semConf, vecAbs)));
+    }
+
+    return Number(Math.max(0, Math.min(0.99, conf)).toFixed(4));
+  }
+
   private async scoreSingleQuery(
     query: string,
     domain: OpcDomain | undefined,
@@ -220,6 +265,8 @@ export class HybridSemanticRouter {
       vectorRank: number | null;
       markovBoost: number;
       rrfScore: number;
+      confidence: number;
+      rankScore: number;
     }>;
     bm25Ms: number;
     vectorMs: number;
@@ -229,6 +276,7 @@ export class HybridSemanticRouter {
     const wBm25 = this.config.router.bm25Weight; // 0.45
     const wVec = this.config.router.vectorWeight; // 0.55
     const alpha = this.config.router.markovAlpha; // 0.015
+    const maxPossibleRrf = 1 / (k + 1);
 
     // 1. BM25 retrieval across built-in catalog + strictly isolated user custom overlay
     const tBm0 = performance.now();
@@ -253,14 +301,23 @@ export class HybridSemanticRouter {
     const mat = this.embeddingMatrix;
 
     const vecScored: Array<{ tool: ToolDefinition; score: number }> = [];
+    const cosAllMap = new Map<string, number>();
+    let cosSum = 0;
+    let cosSqSum = 0;
+    let cosCount = 0;
+
     for (let i = 0; i < this.tools.length; i++) {
       const tool = this.tools[i];
-      if (domain && tool.domain !== domain) continue;
       let dot = 0;
       const offset = i * dim;
       for (let d = 0; d < dim; d++) {
         dot += qVec[d] * mat[offset + d];
       }
+      cosSum += dot;
+      cosSqSum += dot * dot;
+      cosCount += 1;
+      if (domain && tool.domain !== domain) continue;
+      cosAllMap.set(tool.toolId, dot);
       vecScored.push({ tool, score: dot });
     }
 
@@ -268,15 +325,23 @@ export class HybridSemanticRouter {
       const uMat = overlay.embeddingMatrix;
       for (let i = 0; i < overlay.tools.length; i++) {
         const tool = overlay.tools[i];
-        if (domain && tool.domain !== domain) continue;
         let dot = 0;
         const offset = i * dim;
         for (let d = 0; d < dim; d++) {
           dot += qVec[d] * uMat[offset + d];
         }
+        cosSum += dot;
+        cosSqSum += dot * dot;
+        cosCount += 1;
+        if (domain && tool.domain !== domain) continue;
+        cosAllMap.set(tool.toolId, dot);
         vecScored.push({ tool, score: dot });
       }
     }
+
+    const meanCos = cosCount > 0 ? cosSum / cosCount : 0;
+    const variance = cosCount > 0 ? Math.max(0, cosSqSum / cosCount - meanCos * meanCos) : 0;
+    const stdCos = Math.sqrt(variance);
 
     vecScored.sort((a, b) => b.score - a.score);
     const vectorMs = performance.now() - tVec0;
@@ -290,7 +355,7 @@ export class HybridSemanticRouter {
       }
     }
 
-    // 3. RRF + Markov Co-occurrence Fusion
+    // 3. RRF + Markov Co-occurrence Fusion + Calibrated Confidence
     const tFus0 = performance.now();
     const candidateIds = new Set<string>([...bm25Map.keys(), ...vecRankMap.keys()]);
     const fused: Array<{
@@ -301,6 +366,8 @@ export class HybridSemanticRouter {
       vectorRank: number | null;
       markovBoost: number;
       rrfScore: number;
+      confidence: number;
+      rankScore: number;
     }> = [];
 
     for (const toolId of candidateIds) {
@@ -312,25 +379,40 @@ export class HybridSemanticRouter {
 
       const bm = bm25Map.get(toolId);
       const vc = vecRankMap.get(toolId);
+      const rawCos = vc ? vc.score : (cosAllMap.get(toolId) ?? 0);
       const bmTerm = bm ? wBm25 / (k + bm.rank) : 0;
       const vecTerm = vc ? wVec / (k + vc.rank) : 0;
       const markovProb = this.markov.getProbability(lastToolId, toolId);
       const markovBoost = alpha * markovProb;
       const rrfScore = bmTerm + vecTerm + markovBoost;
 
+      const confidence = this.computeCalibratedConfidence({
+        vectorScore: rawCos,
+        meanCos,
+        stdCos,
+        sampleCount: cosCount,
+        bm25Score: bm ? bm.score : 0
+      });
+
+      const normRrf = Math.min(1, (bmTerm + vecTerm) / maxPossibleRrf);
+      const rankScore = 0.65 * confidence + 0.35 * normRrf + 0.12 * markovProb;
+
       fused.push({
         tool,
         bm25Score: bm ? bm.score : 0,
         bm25Rank: bm ? bm.rank : null,
-        vectorScore: vc ? Number(vc.score.toFixed(4)) : 0,
+        vectorScore: Number(rawCos.toFixed(4)),
         vectorRank: vc ? vc.rank : null,
         markovBoost: Number(markovBoost.toFixed(5)),
-        rrfScore: Number(rrfScore.toFixed(5))
+        rrfScore: Number(rrfScore.toFixed(5)),
+        confidence,
+        rankScore: Number(rankScore.toFixed(5))
       });
     }
 
     fused.sort((a, b) => {
-      if (b.rrfScore !== a.rrfScore) return b.rrfScore - a.rrfScore;
+      if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
+      if (b.confidence !== a.confidence) return b.confidence - a.confidence;
       return b.vectorScore - a.vectorScore;
     });
     const fusionMs = performance.now() - tFus0;
@@ -346,6 +428,7 @@ export class HybridSemanticRouter {
     const tStart = performance.now();
     const overlay = await this.getOrBuildUserOverlay(options.userId);
     const totalVisibleTools = this.tools.length + (overlay ? overlay.tools.length : 0);
+    const minConfidenceThreshold = this.config.router.minConfidenceThreshold ?? 0.35;
 
     const queries = options.queries
       .map((q) => q.trim())
@@ -384,6 +467,8 @@ export class HybridSemanticRouter {
         vectorRank: number | null;
         markovBoost: number;
         rrfScore: number;
+        confidence: number;
+        rankScore: number;
         matchedQueries: string[];
         bestQueryRank: number;
       }
@@ -405,7 +490,9 @@ export class HybridSemanticRouter {
           if (!existing.matchedQueries.includes(list.query)) {
             existing.matchedQueries.push(list.query);
           }
-          if (entry.rrfScore > existing.rrfScore) {
+          if (entry.confidence > existing.confidence || (entry.confidence === existing.confidence && entry.rankScore > existing.rankScore)) {
+            existing.confidence = entry.confidence;
+            existing.rankScore = entry.rankScore;
             existing.rrfScore = entry.rrfScore;
             existing.bm25Score = entry.bm25Score;
             existing.bm25Rank = entry.bm25Rank;
@@ -418,15 +505,18 @@ export class HybridSemanticRouter {
       }
     }
 
-    const merged = Array.from(mergedMap.values()).sort((a, b) => {
+    const mergedAll = Array.from(mergedMap.values()).sort((a, b) => {
       if (queries.length > 1 && a.bestQueryRank !== b.bestQueryRank) {
         return a.bestQueryRank - b.bestQueryRank;
       }
-      return b.rrfScore - a.rrfScore;
+      if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
+      return b.confidence - a.confidence;
     });
 
-    const selected = merged.slice(0, topK);
-    const maxPossibleRrf = 1 / (this.config.router.rrfK + 1);
+    const topRawConfidence = mergedAll.reduce((mx, item) => Math.max(mx, item.confidence), 0);
+    const qualified = mergedAll.filter((item) => item.confidence >= minConfidenceThreshold);
+    const filteredOutCount = mergedAll.length - qualified.length;
+    const selected = qualified.slice(0, topK);
 
     const candidates: RouteCandidate[] = selected.map((item) => {
       const tsSignature = this.distiller.distillSignature(item.tool);
@@ -449,6 +539,7 @@ export class HybridSemanticRouter {
         vectorRank: item.vectorRank,
         markovBoost: item.markovBoost,
         rrfScore: item.rrfScore,
+        confidence: item.confidence,
         matchedQueries: item.matchedQueries,
         tsSignature,
         rawSchemaTokens,
@@ -460,22 +551,26 @@ export class HybridSemanticRouter {
     const backendLabel =
       this.embedder.getBackend() === "fallback-hash"
         ? "Hybrid BM25+HashDense"
-        : "Hybrid BM25+ONNX";
+        : `Hybrid BM25+${this.embedder.getModelLabel()}`;
 
     const selectedToolMap = new Map(selected.map((s) => [s.tool.toolId, s.tool]));
     const rendered = this.distiller.renderSearchBlock({
       candidates: candidates.map((c) => {
         const tool = selectedToolMap.get(c.toolId)!;
-        const displayScore = Math.min(0.99, Math.max(0.1, c.rrfScore / maxPossibleRrf));
-        return { tool, score: displayScore, tsSignature: c.tsSignature };
+        return { tool, score: c.confidence, tsSignature: c.tsSignature };
       }),
       totalRegistered: totalVisibleTools,
       latencyMs: totalLatencyMs,
-      backendLabel
+      backendLabel,
+      minConfidenceThreshold,
+      topRawConfidence
     });
 
-    const highConfidence =
-      candidates.length > 0 && candidates[0].rrfScore >= this.config.router.highConfidenceThreshold;
+    const highConfThresh =
+      this.config.router.highConfidenceThreshold > 0.1
+        ? this.config.router.highConfidenceThreshold
+        : 0.55;
+    const highConfidence = candidates.length > 0 && candidates[0].confidence >= highConfThresh;
 
     // Async prewarm if top match targets a dormant real or user-hosted MCP server
     if (options.enablePrewarm !== false && candidates.length > 0 && highConfidence) {
@@ -492,11 +587,15 @@ export class HybridSemanticRouter {
       domain: options.domain,
       lastToolId: options.lastToolId,
       embedBackend: this.embedder.getBackend(),
+      embedModel: this.embedder.getModelLabel(),
       totalTools: totalVisibleTools,
       latencyMs: totalLatencyMs,
       bm25Ms: Number(totalBm25Ms.toFixed(2)),
       vectorMs: Number(totalVectorMs.toFixed(2)),
       fusionMs: Number(totalFusionMs.toFixed(2)),
+      minConfidenceThreshold,
+      topRawConfidence: Number(topRawConfidence.toFixed(4)),
+      filteredOutCount,
       highConfidence,
       candidates,
       renderedBlock: rendered.text,

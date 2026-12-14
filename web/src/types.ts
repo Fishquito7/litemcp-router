@@ -288,6 +288,7 @@ export interface RouteCandidate {
   vectorRank: number | null;
   markovBoost: number;
   rrfScore: number;
+  confidence: number;
   matchedQueries: string[];
   tsSignature: string;
   rawSchemaTokens: number;
@@ -299,11 +300,15 @@ export interface RouteInspectResponse {
   domain?: string;
   lastToolId?: string;
   embedBackend: string;
+  embedModel?: string;
   totalTools: number;
   latencyMs: number;
   bm25Ms: number;
   vectorMs: number;
   fusionMs: number;
+  minConfidenceThreshold?: number;
+  topRawConfidence?: number;
+  filteredOutCount?: number;
   highConfidence: boolean;
   candidates: RouteCandidate[];
   renderedBlock: string;

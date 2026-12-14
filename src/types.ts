@@ -234,6 +234,7 @@ export interface RouterConfig {
     markovAlpha: number;
     defaultTopK: number;
     maxTopK: number;
+    minConfidenceThreshold?: number;
     highConfidenceThreshold: number;
     localModelDir: string;
     remoteModelId: string;
@@ -286,6 +287,7 @@ export interface RouteCandidate {
   vectorRank: number | null;
   markovBoost: number;
   rrfScore: number;
+  confidence: number;
   matchedQueries: string[];
   tsSignature: string;
   rawSchemaTokens: number;
@@ -297,11 +299,15 @@ export interface RouteTraceResult {
   domain?: OpcDomain;
   lastToolId?: string;
   embedBackend: EmbedBackend;
+  embedModel?: string;
   totalTools: number;
   latencyMs: number;
   bm25Ms: number;
   vectorMs: number;
   fusionMs: number;
+  minConfidenceThreshold: number;
+  topRawConfidence: number;
+  filteredOutCount: number;
   highConfidence: boolean;
   candidates: RouteCandidate[];
   renderedBlock: string;

@@ -342,13 +342,21 @@ export class PlaygroundAgent {
           ? "首轮零往返预路由（Turn-1 Zero-RTT）"
           : "多轮前缀冻结尾部软暴露（Prefix KV-Cache 100% 命中）";
 
-      answer = [
-        `**[${modeTag}]** 混合语义路由器在 **${routeTrace.latencyMs}ms** 内从 **${routeTrace.totalTools}** 个已索引 MCP 工具中精准锁定 Top-${routeTrace.candidates.length}：`,
-        topList,
-        "",
-        execNote,
-        `本轮等效计费 Token 仅 **${liteRouterTurnTokens.toLocaleString()}**（传统全量挂载需 **${fullMountTurnTokens.toLocaleString()}**，实测节省 **${savingsVsFullPct}%**）。`
-      ].join("\n");
+      if (routeTrace.candidates.length === 0) {
+        answer = [
+          `**[${modeTag}]** 混合语义路由器在 **${routeTrace.latencyMs}ms** 内检索了 **${routeTrace.totalTools}** 个已索引工具，所有候选工具综合置信度均低于阈值 **${routeTrace.minConfidenceThreshold.toFixed(2)}**（最高原始置信度 **${routeTrace.topRawConfidence.toFixed(2)}**）。`,
+          "",
+          "已触发低置信度拦截：**本次不返回任何工具签名，也不唤醒下游服务**，避免大模型误调无关工具并进一步节省 Token。"
+        ].join("\n");
+      } else {
+        answer = [
+          `**[${modeTag}]** 混合语义路由器在 **${routeTrace.latencyMs}ms** 内从 **${routeTrace.totalTools}** 个已索引 MCP 工具中精准锁定 Top-${routeTrace.candidates.length}：`,
+          topList,
+          "",
+          execNote,
+          `本轮等效计费 Token 仅 **${liteRouterTurnTokens.toLocaleString()}**（传统全量挂载需 **${fullMountTurnTokens.toLocaleString()}**，实测节省 **${savingsVsFullPct}%**）。`
+        ].join("\n");
+      }
     }
 
     return {

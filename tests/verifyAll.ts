@@ -536,7 +536,39 @@ async function main(): Promise<void> {
       assert.ok(recall3 >= 90, `Expected Recall@3 >= 90%, got ${recall3.toFixed(1)}%`);
       assert.ok(avgLatencyMs < 25, `Expected avg latency < 25ms, got ${avgLatencyMs.toFixed(2)}ms`);
 
-      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} | Queries=${n} | Recall@1=${recall1.toFixed(1)}% | Recall@3=${recall3.toFixed(1)}% (${hitAt3}/${n}) | Avg Latency=${avgLatencyMs.toFixed(2)}ms`;
+      // 7B. Low-confidence (< 0.35) out-of-domain queries MUST return 0 tools
+      const negativeQueries = [
+        "今天晚饭吃红烧肉还是糖醋排骨",
+        "给我讲一个冷笑话",
+        "1+1等于几",
+        "量子力学里的薛定谔的猫是什么意思",
+        "hello how are you doing today",
+        "asdfghjkl zxcvbnm 12345"
+      ];
+      let rejectedCount = 0;
+      for (const negQ of negativeQueries) {
+        const negRes = await httpHandle.runtime.router.route({
+          queries: [negQ],
+          topK: 4,
+          enablePrewarm: false
+        });
+        assert.equal(
+          negRes.candidates.length,
+          0,
+          `Irrelevant query "${negQ}" should return 0 tools (<0.35), got ${negRes.candidates.map((c) => `${c.toolId}:${c.confidence}`).join(", ")}`
+        );
+        assert.ok(
+          negRes.topRawConfidence < 0.35,
+          `Expected topRawConfidence < 0.35 for "${negQ}", got ${negRes.topRawConfidence}`
+        );
+        assert.ok(
+          negRes.renderedBlock.includes("Matched 0 tools"),
+          `Expected 'Matched 0 tools' notice in renderedBlock, got: ${negRes.renderedBlock}`
+        );
+        rejectedCount += 1;
+      }
+
+      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} (${httpHandle.runtime.router.getEmbedModelLabel()}) | Queries=${n} | Recall@1=${recall1.toFixed(1)}% | Recall@3=${recall3.toFixed(1)}% (${hitAt3}/${n}) | Avg Latency=${avgLatencyMs.toFixed(2)}ms | Low-Conf(<0.35) Rejected=${rejectedCount}/${negativeQueries.length}`;
     });
 
     // -----------------------------------------------------------------------
@@ -576,11 +608,31 @@ async function main(): Promise<void> {
       });
       assert.equal(inspRes.status, 200);
       const insp = (await inspRes.json()) as {
-        candidates: Array<{ rrfScore: number }>;
+        candidates: Array<{ rrfScore: number; confidence: number }>;
         topToolSchemaComparison: { compressionPct: number } | null;
       };
-      assert.ok(insp.candidates.length >= 3);
+      assert.ok(insp.candidates.length >= 1, `Expected >= 1 relevant candidate, got ${insp.candidates.length}`);
+      assert.ok(
+        insp.candidates.every((c) => c.confidence >= 0.35),
+        "Every returned candidate on /api/router/inspect must meet confidence >= 0.35"
+      );
       assert.ok(insp.topToolSchemaComparison && insp.topToolSchemaComparison.compressionPct >= 70);
+
+      // Verify /api/router/inspect returns 0 tools for an out-of-domain query (< 0.35)
+      const negInspRes = await fetch(`${baseUrl}/api/router/inspect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ queries: ["今天晚饭吃红烧肉还是糖醋排骨"], topK: 4 })
+      });
+      assert.equal(negInspRes.status, 200);
+      const negInsp = (await negInspRes.json()) as {
+        candidates: unknown[];
+        topRawConfidence: number;
+        topToolSchemaComparison: unknown;
+      };
+      assert.equal(negInsp.candidates.length, 0, "Irrelevant /api/router/inspect query must return 0 candidates");
+      assert.ok(negInsp.topRawConfidence < 0.35);
+      assert.equal(negInsp.topToolSchemaComparison, null);
 
       const chatRes = await fetch(`${baseUrl}/api/playground/chat`, {
         method: "POST",

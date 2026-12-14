@@ -134,8 +134,28 @@ export class SchemaDistiller {
     totalRegistered: number;
     latencyMs: number;
     backendLabel: string;
+    minConfidenceThreshold?: number;
+    topRawConfidence?: number;
   }): { text: string; tokens: number } {
-    const { candidates, totalRegistered, latencyMs, backendLabel } = options;
+    const {
+      candidates,
+      totalRegistered,
+      latencyMs,
+      backendLabel,
+      minConfidenceThreshold = 0.35,
+      topRawConfidence = 0
+    } = options;
+
+    if (candidates.length === 0) {
+      const lines: string[] = [
+        `// Matched 0 tools from ${totalRegistered} registered (${latencyMs.toFixed(1)}ms, ${backendLabel})`,
+        `// No matching tools met the minimum confidence threshold (>= ${minConfidenceThreshold.toFixed(2)}; best score: ${topRawConfidence.toFixed(2)}).`,
+        "// Next: do NOT fabricate a tool call. Answer the user directly or retry search_tools with clearer intent keywords."
+      ];
+      const text = lines.join("\n");
+      return { text, tokens: countTokens(text) };
+    }
+
     const lines: string[] = [
       `// Matched ${candidates.length} tools from ${totalRegistered} registered (${latencyMs.toFixed(1)}ms, ${backendLabel}):`
     ];
@@ -143,7 +163,7 @@ export class SchemaDistiller {
     candidates.forEach((item, idx) => {
       const summary = this.generateL1Summary(item.tool);
       lines.push(`[${idx + 1}] ${item.tsSignature}`);
-      lines.push(`    // ${summary} [server: ${item.tool.serverId}, score: ${item.score.toFixed(2)}]`);
+      lines.push(`    // ${summary} [server: ${item.tool.serverId}, confidence: ${item.score.toFixed(2)}]`);
     });
 
     lines.push("// Next: invoke via call_tool({ tool_id, args, select? })");

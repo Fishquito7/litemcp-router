@@ -12,7 +12,8 @@
     "markovAlpha": 0.015,
     "defaultTopK": 4,
     "maxTopK": 8,
-    "highConfidenceThreshold": 0.038,
+    "minConfidenceThreshold": 0.35,
+    "highConfidenceThreshold": 0.55,
     "localModelDir": "./models/opc-router-embed-q8",
     "remoteModelId": "Xenova/bge-small-zh-v1.5",
     "downloadTimeoutMs": 20000

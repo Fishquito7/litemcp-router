@@ -10,7 +10,8 @@ const PRESET_QUERIES = [
   { label: "兄弟工具区分：拒绝恶意退款", q: "买家调包退货想驳回拒绝他的退款申请并举证", lastTool: "shop__get_refund_detail" },
   { label: "工业主轴异响轴承磨损", q: "车间3号CNC主轴异响分析一下振动频谱看轴承磨损", lastTool: "iot__list_plc_alarms" },
   { label: "大棚土壤太干自动浇水", q: "崇明草莓大棚土壤湿度太低帮我开滴灌浇水", lastTool: "farm__list_sensor_readings" },
-  { label: "本地真实子进程探活", q: "对本地真实子进程 MCP 发起健康探活看看 PID", lastTool: "" }
+  { label: "本地真实子进程探活", q: "对本地真实子进程 MCP 发起健康探活看看 PID", lastTool: "" },
+  { label: "无关提问（低置信度拦截）", q: "今天晚饭吃红烧肉还是糖醋排骨", lastTool: "" }
 ];
 
 const MARKOV_OPTIONS = [
@@ -74,7 +75,10 @@ export const RouteTraceView: React.FC = () => {
               BM25 {trace.bm25Ms}ms · Vec {trace.vectorMs}ms
             </span>
             <span className="rounded-full bg-[#EEF2FF] px-3 py-1 font-medium text-[#4D6BFE]">
-              {trace.embedBackend}
+              {trace.embedModel || trace.embedBackend}
+            </span>
+            <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600">
+              置信度门槛 ≥ {(trace.minConfidenceThreshold ?? 0.35).toFixed(2)}
             </span>
           </div>
         )}
@@ -163,6 +167,23 @@ export const RouteTraceView: React.FC = () => {
               )}
             </div>
 
+            {trace.candidates.length === 0 ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
+                <div className="font-semibold">
+                  未命中任何工具（所有候选综合置信度均低于 {(trace.minConfidenceThreshold ?? 0.35).toFixed(2)}）
+                </div>
+                <p className="mt-1 text-amber-800/90">
+                  最高原始综合置信度为{" "}
+                  <span className="font-mono font-semibold">
+                    {((trace.topRawConfidence ?? 0) * 100).toFixed(1)}%
+                  </span>{" "}
+                  （{Number(trace.topRawConfidence ?? 0).toFixed(4)}），已过滤 {trace.filteredOutCount ?? 0} 个低相关候选，不返回工具签名，避免大模型误调无关工具。
+                </p>
+                <pre className="mt-3 overflow-auto rounded-lg border border-amber-200/80 bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-amber-200">
+                  {trace.renderedBlock}
+                </pre>
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
@@ -172,14 +193,14 @@ export const RouteTraceView: React.FC = () => {
                     <th className="py-2 pr-3 font-medium">BM25 词法路</th>
                     <th className="py-2 pr-3 font-medium">ONNX 向量余弦</th>
                     <th className="py-2 pr-3 font-medium">Markov 提权</th>
-                    <th className="py-2 pr-3 font-medium">RRF 综合分</th>
+                    <th className="py-2 pr-3 font-medium">综合置信度</th>
                     <th className="py-2 font-medium text-right">Schema 蒸馏</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums">
                   {trace.candidates.map((cand, idx) => {
                     const vecPct = Math.max(4, Math.min(100, Math.round(cand.vectorScore * 100)));
-                    const rrfPct = Math.max(8, Math.min(100, Math.round((cand.rrfScore / 0.055) * 100)));
+                    const confPct = Math.max(4, Math.min(100, Math.round((cand.confidence ?? 0) * 100)));
                     return (
                       <tr key={cand.toolId} className="hover:bg-slate-50">
                         <td className="py-3 pr-3 font-mono font-bold text-[#4D6BFE]">#{idx + 1}</td>
@@ -225,11 +246,11 @@ export const RouteTraceView: React.FC = () => {
                             <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-100">
                               <div
                                 className="h-full rounded-full bg-emerald-500"
-                                style={{ width: `${rrfPct}%` }}
+                                style={{ width: `${confPct}%` }}
                               />
                             </div>
                             <span className="font-semibold text-emerald-700">
-                              {cand.rrfScore.toFixed(4)}
+                              {(cand.confidence * 100).toFixed(1)}%
                             </span>
                           </div>
                         </td>
@@ -244,6 +265,7 @@ export const RouteTraceView: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
 
           {trace.topToolSchemaComparison && (
