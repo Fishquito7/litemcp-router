@@ -1,0 +1,14 @@
+node_modules/
+web/node_modules/
+dist/
+.env
+*.log
+.DS_Store
+Thumbs.db
+models/opc-router-embed-q8/
+models/.cache/
+training/data/
+training/output/
+training/opc_catalog.json
+training/__pycache__/
+*.pyc

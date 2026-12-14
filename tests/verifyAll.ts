@@ -1,0 +1,536 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { getProjectRoot, loadRouterConfig } from "../src/config/loadConfig.js";
+import { countTokens } from "../src/optimizer/tokenLedger.js";
+import { createHttpGatewayServer } from "../src/server/httpServer.js";
+import { PROXY_META_TOOLS } from "../src/server/mcpGateway.js";
+
+interface GateResult {
+  gate: string;
+  passed: boolean;
+  detail: string;
+  durationMs: number;
+}
+
+const results: GateResult[] = [];
+
+async function runGate(name: string, fn: () => Promise<string>): Promise<void> {
+  const t0 = performance.now();
+  try {
+    const detail = await fn();
+    const durationMs = Number((performance.now() - t0).toFixed(1));
+    results.push({ gate: name, passed: true, detail, durationMs });
+    console.log(`✅ [PASS] ${name} (${durationMs}ms)\n   ${detail}`);
+  } catch (err) {
+    const durationMs = Number((performance.now() - t0).toFixed(1));
+    const msg = err instanceof Error ? err.message : String(err);
+    results.push({ gate: name, passed: false, detail: msg, durationMs });
+    console.error(`❌ [FAIL] ${name} (${durationMs}ms)\n   ${msg}`);
+    throw err;
+  }
+}
+
+function extractTextContent(res: { content?: unknown }): string {
+  const content = Array.isArray(res.content) ? res.content : [];
+  const first = content.find(
+    (c): c is { type: "text"; text: string } =>
+      typeof c === "object" && c !== null && (c as { type?: string }).type === "text"
+  );
+  return first ? first.text : "";
+}
+
+/**
+ * 30 pure-Chinese colloquial OPC queries covering all 6 competition tracks + finance + local stdio,
+ * including zero-literal-overlap idioms and same-server sibling hard-negative pairs.
+ */
+const GATE7_BENCHMARK: Array<{ query: string; expected: string[]; category: string }> = [
+  // E-commerce sibling discrimination (list vs detail vs approve vs reject vs cancel)
+  { query: "帮我查一下店铺昨天所有待处理的退货退款售后单", expected: ["shop__list_refunds"], category: "sibling-ecommerce" },
+  { query: "看一下这一笔退货单的具体买家举证照片和寄回物流轨迹", expected: ["shop__get_refund_detail"], category: "sibling-ecommerce" },
+  { query: "核实无误同意给这个买家原路打款退钱吧", expected: ["shop__approve_refund"], category: "sibling-ecommerce" },
+  { query: "这单是恶意调包羊毛党，驳回不给退并上传开箱视频举证", expected: ["shop__reject_refund"], category: "sibling-ecommerce" },
+  { query: "买家刚拍完还没发货说不要了帮我把单子拦截撤掉释放库存", expected: ["shop__cancel_order"], category: "sibling-ecommerce" },
+  { query: "顺丰已经发走的快递在路上帮我追回来拦截", expected: ["shop__intercept_in_transit_parcel"], category: "colloquial-ecommerce" },
+
+  // Live stream & Feishu & Finance
+  { query: "直播间刚才千川投流广告费花超了赔钱的计划帮我立刻止损停掉", expected: ["live__pause_underperforming_ad_plan", "live__monitor_ad_roas_realtime"], category: "colloquial-live" },
+  { query: "在直播间发一个五分钟抽奖福袋拉一下停留和公屏互动", expected: ["live__launch_lucky_bag_draw"], category: "colloquial-live" },
+  { query: "把这笔处理完的售后记录同步追加登记到飞书多维表格里", expected: ["feishu__bitable_insert_row"], category: "feishu" },
+  { query: "往运营飞书群里推一张带高亮指标的富文本通知卡片", expected: ["feishu__send_group_card"], category: "feishu" },
+  { query: "公司这季度普票开了二十五万帮我算算小规模要不要交增值税", expected: ["finance__estimate_quarterly_vat_tax"], category: "sibling-finance" },
+  { query: "给上海这家采购方客户开一张技术服务费数电普通电子发票", expected: ["finance__issue_digital_invoice"], category: "sibling-finance" },
+  { query: "上个月给客户开错税号的那张数电发票要作废红冲", expected: ["finance__void_or_red_credit_invoice"], category: "sibling-finance" },
+  { query: "帮我算算公司账上剩余现金流还能撑几个月会不会断链", expected: ["finance__forecast_cashflow_runway"], category: "colloquial-finance" },
+  { query: "查一下我们注册在上海杨浦区的一人公司能领哪些算力券和创业补贴", expected: ["finance__check_shanghai_opc_subsidies"], category: "colloquial-finance" },
+
+  // DevOps & GitHub & Postgres & Sentry & Cloud (including siblings)
+  { query: "把刚才审核通过的特性分支代码正式合并进主干并删掉源分支", expected: ["github__merge_pull_request"], category: "sibling-dev" },
+  { query: "给当前这个功能分支发起一个新的代码合并审查请求PR", expected: ["github__create_pull_request"], category: "sibling-dev" },
+  { query: "数据库最近查得很慢拉一下耗时最长的慢SQL排行榜", expected: ["pg__list_slow_queries"], category: "dev-pg" },
+  { query: "帮我看看这条SQL语句走没走索引分析它的执行计划", expected: ["pg__explain_query_plan"], category: "dev-pg" },
+  { query: "生产环境刚发完新版本炸了立刻一键回退到上一个稳定版本", expected: ["cloud__rollback_deployment"], category: "dev-cloud" },
+  { query: "检查一下我们备案域名的HTTPS证书是不是快到期了顺便续签", expected: ["cloud__renew_ssl_certificate"], category: "dev-cloud" },
+  { query: "线上服务突然疯狂报500异常把未解决的崩溃事件拉出来看看", expected: ["sentry__list_error_events"], category: "dev-sentry" },
+
+  // Manufacturing (MES / IoT / Vision)
+  { query: "帮我算一下嘉定车间三号产线今天的OEE设备综合效率", expected: ["mes__calculate_line_oee"], category: "mfg-mes" },
+  { query: "三号CNC主轴异响帮我做振动FFT频谱分析看看是不是轴承磨损", expected: ["iot__analyze_vibration_spectrum"], category: "mfg-iot" },
+  { query: "质检工位连续发现严重划痕瑕疵立刻把这批货质量锁定隔离不准出货", expected: ["vision__trigger_batch_quality_hold"], category: "mfg-vision" },
+
+  // Agriculture (sibling start vs emergency stop irrigation + pest + trace)
+  { query: "崇明三号草莓大棚土壤太干了远程开启水肥滴灌浇水二十分钟", expected: ["farm__trigger_drip_irrigation"], category: "sibling-agri" },
+  { query: "大棚水管好像裂了立刻紧急关闭水泵和全部电磁阀断水保护", expected: ["farm__stop_irrigation_emergency"], category: "sibling-agri" },
+  { query: "草莓叶子发白长斑点怀疑白粉病看看打什么绿色有机药安全", expected: ["farm__diagnose_crop_pest_disease"], category: "colloquial-agri" },
+
+  // Tourism & AIGC
+  { query: "帮我策划一条上海徐汇区百年建筑加咖啡集章打卡的Citywalk漫步路线", expected: ["sh_ip__design_citywalk_route"], category: "tourism" },
+  { query: "我们小红书笔记最近小眼睛只有一两百是不是账号被限流降权了", expected: ["xhs__diagnose_account_shadowban"], category: "colloquial-aigc" },
+  { query: "有人在淘宝盗图搬运我们的原创海报帮我出侵权投诉下架函", expected: ["copyright__generate_takedown_notice", "copyright__list_infringement_alerts"], category: "colloquial-aigc" },
+  { query: "对本地真实子进程MCP服务做一次心跳探活顺便看看它的真实PID", expected: ["echo__ping_service"], category: "local-stdio" }
+];
+
+async function main(): Promise<void> {
+  const root = getProjectRoot();
+  const config = loadRouterConfig();
+
+  console.log("=================================================================");
+  console.log(" LiteMCP-Router 8-Gate Full-Stack Acceptance Verification Suite");
+  console.log("=================================================================\n");
+
+  // -------------------------------------------------------------------------
+  // GATE 1: Build artifacts check
+  // -------------------------------------------------------------------------
+  await runGate("Gate 1: 工程构建与双栈产物完整性", async () => {
+    const requiredFiles = [
+      path.join(root, "dist", "cli.js"),
+      path.join(root, "dist", "pool", "downstreamEchoServer.js"),
+      path.join(root, "dist", "public", "index.html")
+    ];
+    for (const f of requiredFiles) {
+      assert.ok(fs.existsSync(f), `Missing build artifact: ${f}. Run \`npm run build\` first.`);
+    }
+    const assetsDir = path.join(root, "dist", "public", "assets");
+    const assetFiles = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+    assert.ok(assetFiles.some((f) => f.endsWith(".js")), "Missing Vite JS bundle in dist/public/assets");
+    return `Verified dist/cli.js, dist/pool/downstreamEchoServer.js, and dist/public (${assetFiles.length} Vite assets)`;
+  });
+
+  // -------------------------------------------------------------------------
+  // GATE 2: stdio purity & end-to-end MCP client loop
+  // -------------------------------------------------------------------------
+  await runGate("Gate 2: stdio 纯净度与端到端闭环", async () => {
+    const stderrChunks: string[] = [];
+    const cliEntry = path.join(root, "dist", "cli.js");
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [cliEntry, "--stdio"],
+      cwd: root,
+      stderr: "pipe"
+    });
+
+    if (transport.stderr) {
+      transport.stderr.on("data", (d: Buffer) => stderrChunks.push(d.toString("utf8")));
+    }
+
+    const client = new Client(
+      { name: "gate2-stdio-verifier", version: "1.0.0" },
+      { capabilities: {} }
+    );
+
+    try {
+      await client.connect(transport);
+      const listRes = await client.listTools();
+      assert.equal(listRes.tools.length, 2, `Expected exactly 2 meta tools, got ${listRes.tools.length}`);
+      const names = listRes.tools.map((t) => t.name).sort();
+      assert.deepEqual(names, ["call_tool", "search_tools"]);
+
+      const searchRes = await client.callTool({
+        name: "search_tools",
+        arguments: { queries: ["查询昨日退货订单详情"], top_k: 3 }
+      });
+      const searchText = extractTextContent(searchRes);
+      assert.ok(
+        searchText.includes("shop__get_refund_detail") || searchText.includes("shop__list_refunds"),
+        `Unexpected search_tools output: ${searchText}`
+      );
+
+      const callRes = await client.callTool({
+        name: "call_tool",
+        arguments: {
+          tool_id: "shop__get_refund_detail",
+          args: { order_id: "ORD-20261213-8801", include_logistics: true }
+        }
+      });
+      const callText = extractTextContent(callRes);
+      const parsed = JSON.parse(callText) as { ok?: boolean; order_id?: string };
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.order_id, "ORD-20261213-8801");
+
+      return `StdioClientTransport connected cleanly (zero stdout corruption, ${stderrChunks.length} stderr log chunks); listTools=2; search_tools + call_tool verified end-to-end`;
+    } finally {
+      await client.close().catch(() => {});
+      await transport.close().catch(() => {});
+    }
+  });
+
+  // Boot shared HTTP server on ephemeral port for Gates 3..8
+  const httpHandle = await createHttpGatewayServer({
+    config,
+    port: 0,
+    host: "127.0.0.1",
+    defaultMode: "proxy"
+  });
+  const baseUrl = `http://127.0.0.1:${httpHandle.port}`;
+
+  try {
+    // -----------------------------------------------------------------------
+    // GATE 3: Streamable HTTP dual-mode protocol (proxy byte-invariant + mount list_changed) & CORS
+    // -----------------------------------------------------------------------
+    await runGate("Gate 3: Streamable HTTP 双模协议与 CORS", async () => {
+      // 3A. Verify CORS exposes mcp-session-id
+      const optRes = await fetch(`${baseUrl}/mcp`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: "https://inspector.modelcontextprotocol.io",
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Headers": "content-type,mcp-session-id"
+        }
+      });
+      const exposed = (optRes.headers.get("access-control-expose-headers") ?? "").toLowerCase();
+      assert.ok(exposed.includes("mcp-session-id"), `CORS missing exposed mcp-session-id header: ${exposed}`);
+
+      // 3B. Proxy mode: byte-for-byte identical tools/list across multiple turns
+      const proxyTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
+      const proxyClient = new Client({ name: "gate3-proxy", version: "1.0.0" }, { capabilities: {} });
+      await proxyClient.connect(proxyTransport);
+      try {
+        const list1 = JSON.stringify((await proxyClient.listTools()).tools);
+        await proxyClient.callTool({
+          name: "search_tools",
+          arguments: { queries: ["查询昨日退货订单", "写入飞书多维表格"], top_k: 4 }
+        });
+        await proxyClient.callTool({
+          name: "call_tool",
+          arguments: { tool_id: "shop__get_refund_detail", args: { order_id: "ORD-20261213-8801" } }
+        });
+        const list2 = JSON.stringify((await proxyClient.listTools()).tools);
+        await proxyClient.callTool({
+          name: "search_tools",
+          arguments: { queries: ["分析慢SQL执行计划"], top_k: 3 }
+        });
+        const list3 = JSON.stringify((await proxyClient.listTools()).tools);
+
+        assert.equal(list1, list2, "Proxy mode tools/list mutated between turn 1 and turn 2!");
+        assert.equal(list2, list3, "Proxy mode tools/list mutated between turn 2 and turn 3!");
+      } finally {
+        await proxyClient.close().catch(() => {});
+        await proxyTransport.close().catch(() => {});
+      }
+
+      // 3C. Mount mode: mount_tools triggers notifications/tools/list_changed & native tools appear; unmount restores
+      const mountTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp?mode=mount`));
+      const mountClient = new Client({ name: "gate3-mount", version: "1.0.0" }, { capabilities: {} });
+      let listChangedCount = 0;
+      mountClient.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+        listChangedCount += 1;
+      });
+      await mountClient.connect(mountTransport);
+      try {
+        const initialTools = (await mountClient.listTools()).tools;
+        assert.equal(initialTools.length, 2, "Mount mode should start with 2 meta tools");
+
+        await mountClient.callTool({
+          name: "mount_tools",
+          arguments: { queries: ["查询单笔电商退货单详细原因"], top_k: 3 }
+        });
+        // Brief pause for SSE notification delivery
+        await new Promise((r) => setTimeout(r, 150));
+
+        assert.ok(listChangedCount >= 1, `Expected >=1 notifications/tools/list_changed, got ${listChangedCount}`);
+        const afterMount = (await mountClient.listTools()).tools;
+        assert.ok(afterMount.length > 2, `Expected native tools mounted, got ${afterMount.length}`);
+        assert.ok(
+          afterMount.some((t) => t.name === "shop__get_refund_detail"),
+          `Expected shop__get_refund_detail in mounted tools: ${afterMount.map((t) => t.name).join(",")}`
+        );
+
+        // Execute mounted native tool directly
+        const nativeRes = await mountClient.callTool({
+          name: "shop__get_refund_detail",
+          arguments: { order_id: "ORD-20261213-8801" }
+        });
+        const nativeJson = JSON.parse(extractTextContent(nativeRes)) as { ok?: boolean };
+        assert.equal(nativeJson.ok, true, "Direct native tool execution in mount mode failed");
+
+        const prevNotif = listChangedCount;
+        await mountClient.callTool({
+          name: "unmount_tools",
+          arguments: { clear_all: true }
+        });
+        await new Promise((r) => setTimeout(r, 150));
+        assert.ok(listChangedCount > prevNotif, "Expected list_changed notification after unmount_tools");
+        const afterUnmount = (await mountClient.listTools()).tools;
+        assert.equal(afterUnmount.length, 2, "Expected tools/list to return to 2 meta tools after unmount");
+
+        return `CORS exposed mcp-session-id; Proxy mode tools/list 100% byte-identical across 3 turns; Mount mode fired ${listChangedCount} list_changed notifications (2 -> ${afterMount.length} -> 2 tools)`;
+      } finally {
+        await mountClient.close().catch(() => {});
+        await mountTransport.close().catch(() => {});
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 4: 200+ OPC tools & real js-tiktoken >= 98% inbound compression
+    // -----------------------------------------------------------------------
+    await runGate("Gate 4: 200+ OPC 工具池规模与真实 Token 压缩比", async () => {
+      const totalTools = httpHandle.runtime.pool.getAllTools().length;
+      const fullTokens = httpHandle.runtime.ledger.getFullCatalogTokens();
+      const metaTokens = countTokens(JSON.stringify(PROXY_META_TOOLS));
+      const trace = await httpHandle.runtime.router.route({
+        queries: ["查询昨日退货订单详情"],
+        topK: 3,
+        enablePrewarm: false
+      });
+      const firstTurnTotal = metaTokens + trace.renderedTokens;
+      const compressionPct = ((fullTokens - firstTurnTotal) / fullTokens) * 100;
+
+      assert.ok(totalTools >= 200, `Expected >= 200 tools, got ${totalTools}`);
+      assert.ok(fullTokens >= 40000, `Expected full native JSON Schema >= 40,000 tokens, got ${fullTokens}`);
+      assert.ok(metaTokens <= 300, `Expected frozen meta tools <= 300 tokens, got ${metaTokens}`);
+      assert.ok(firstTurnTotal <= 600, `Expected meta + Top-3 TS signatures <= 600 tokens, got ${firstTurnTotal}`);
+      assert.ok(compressionPct >= 98, `Expected >= 98% compression, got ${compressionPct.toFixed(2)}%`);
+
+      return `Tools=${totalTools}; Full Schema=${fullTokens.toLocaleString()} tok; Meta=${metaTokens} tok + Top-3 TS=${trace.renderedTokens} tok = ${firstTurnTotal} tok (Inbound compression=${compressionPct.toFixed(2)}%)`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 5: Outbound JMESPath projection + Smart Pagination >= 80% savings
+    // -----------------------------------------------------------------------
+    await runGate("Gate 5: 出向 Payload 裁剪与分页闭环", async () => {
+      // 5A. JMESPath projection
+      const projRes = await httpHandle.runtime.invokeToolDirect({
+        sessionId: "gate5-session",
+        mode: "proxy",
+        toolId: "shop__list_refunds",
+        args: { status: "pending_review" },
+        select: "items[:4].{id: order_id, amount: amount, reason: reason_code}"
+      });
+      assert.ok(projRes.rawTokens > 3000, `Expected raw large payload > 3,000 tokens, got ${projRes.rawTokens}`);
+      assert.equal(projRes.jmespathApplied, true);
+      const projSavingsPct = projRes.savingsRatio * 100;
+      assert.ok(projSavingsPct >= 80, `Expected JMESPath savings >= 80%, got ${projSavingsPct.toFixed(1)}%`);
+      const projectedArr = JSON.parse(projRes.text) as Array<{ id: string; amount: number; reason: string }>;
+      assert.equal(projectedArr.length, 4);
+      assert.ok(Boolean(projectedArr[0].id && projectedArr[0].reason));
+
+      // 5B. Auto-truncation + Cursor Pagination (without select)
+      const page1Res = await httpHandle.runtime.invokeToolDirect({
+        sessionId: "gate5-session",
+        mode: "proxy",
+        toolId: "shop__list_refunds",
+        args: { status: "pending_review" }
+      });
+      assert.equal(page1Res.truncated, true, "Expected large payload without select to auto-truncate");
+      assert.ok(page1Res.cursor, "Expected pagination cursor on truncated payload");
+      const autoSavingsPct = page1Res.savingsRatio * 100;
+      assert.ok(autoSavingsPct >= 80, `Expected auto-pagination savings >= 80%, got ${autoSavingsPct.toFixed(1)}%`);
+
+      const page1Obj = JSON.parse(page1Res.text) as { items: Array<{ order_id: string }> };
+      const page2Res = await httpHandle.runtime.invokeToolDirect({
+        sessionId: "gate5-session",
+        mode: "proxy",
+        toolId: "__page__",
+        cursor: page1Res.cursor,
+        args: { page: 2 }
+      });
+      const page2Obj = JSON.parse(page2Res.text) as {
+        pagination: { page: number };
+        items: Array<{ order_id: string }>;
+      };
+      assert.equal(page2Obj.pagination.page, 2);
+      assert.ok(page2Obj.items.length > 0);
+      assert.notEqual(
+        page1Obj.items[0].order_id,
+        page2Obj.items[0].order_id,
+        "Page 2 items must differ from Page 1"
+      );
+
+      return `Raw=${projRes.rawTokens.toLocaleString()} tok -> JMESPath=${projRes.prunedTokens} tok (-${projSavingsPct.toFixed(1)}%) | Auto-Page1=${page1Res.prunedTokens} tok (-${autoSavingsPct.toFixed(1)}%, cursor=${page1Res.cursor}) -> Page2 fetched ${page2Obj.items.length} items`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 6: Local Ajv pre-validation intercept + Real subprocess lazy wake & TTL reap
+    // -----------------------------------------------------------------------
+    await runGate("Gate 6: 本地参数预校验拦截与真实子进程懒唤醒/回收", async () => {
+      const pool = httpHandle.runtime.pool;
+      const initialSnap = pool.getServerStatus("local-echo-mcp");
+      assert.ok(initialSnap, "local-echo-mcp not registered");
+      assert.equal(initialSnap.state, "dormant", `Expected initial dormant state, got ${initialSnap.state}`);
+      assert.equal(initialSnap.pid, null, `Expected initial pid=null, got ${initialSnap.pid}`);
+
+      // Invalid args -> MUST be blocked by local Ajv without waking subprocess
+      const badRes = await httpHandle.runtime.invokeToolDirect({
+        sessionId: "gate6-session",
+        mode: "proxy",
+        toolId: "echo__ping_service",
+        args: { message: 123456, repeat: "not-a-number" }
+      });
+      assert.equal(badRes.isError, true);
+      assert.equal(badRes.validationRejected, true);
+      assert.ok(badRes.text.includes("ArgValidationFailed"));
+
+      const afterBadSnap = pool.getServerStatus("local-echo-mcp")!;
+      assert.equal(afterBadSnap.state, "dormant", "Subprocess MUST remain dormant after Ajv rejection!");
+      assert.equal(afterBadSnap.pid, null, "Subprocess PID MUST remain null after Ajv rejection!");
+
+      // Set short TTL (900ms) so automatic reaper recycles subprocess cleanly within test window
+      pool.setServerIdleTtl("local-echo-mcp", 900);
+
+      // Valid args -> MUST wake real Node.js stdio subprocess with real OS PID
+      const goodRes = await httpHandle.runtime.invokeToolDirect({
+        sessionId: "gate6-session",
+        mode: "proxy",
+        toolId: "echo__ping_service",
+        args: { message: "Gate6-Real-Subprocess", repeat: 2, include_process_stats: true }
+      });
+      assert.notEqual(goodRes.isError, true, `Valid echo__ping_service call failed: ${goodRes.text}`);
+      const payload = JSON.parse(goodRes.text) as { ok: boolean; pid: number; echo: string };
+      assert.equal(payload.ok, true);
+      assert.equal(payload.echo, "Gate6-Real-Subprocess | Gate6-Real-Subprocess");
+      assert.ok(typeof payload.pid === "number" && payload.pid > 0, "Expected real child PID > 0");
+
+      const awakeSnap = pool.getServerStatus("local-echo-mcp")!;
+      assert.equal(awakeSnap.state, "ready");
+      assert.equal(awakeSnap.pid, payload.pid);
+
+      // Wait for automatic TTL reaper to recycle the subprocess
+      let reaped = false;
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        const check = pool.getServerStatus("local-echo-mcp")!;
+        if (check.state === "dormant" && check.pid === null) {
+          reaped = true;
+          break;
+        }
+      }
+      assert.ok(reaped, "Expected local-echo-mcp to be automatically reaped back to dormant after TTL");
+
+      return `Initial dormant(pid=null) -> Ajv blocked invalid call while staying dormant -> Valid call woke real PID=${payload.pid} (${awakeSnap.wakeLatencyMs}ms) -> Auto-reaped back to dormant after 900ms TTL`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 7: Cross-lingual Hybrid Semantic Recall@3 >= 90% & Avg Latency < 25ms
+    // -----------------------------------------------------------------------
+    await runGate("Gate 7: 跨语言混合语义检索准确率与延迟 (32条纯中文口语题)", async () => {
+      let hitAt1 = 0;
+      let hitAt3 = 0;
+      let totalLatencyMs = 0;
+      const misses: string[] = [];
+
+      for (const item of GATE7_BENCHMARK) {
+        const res = await httpHandle.runtime.router.route({
+          queries: [item.query],
+          topK: 3,
+          enablePrewarm: false
+        });
+        totalLatencyMs += res.latencyMs;
+        const topIds = res.candidates.map((c) => c.toolId);
+        const isHit1 = topIds[0] !== undefined && item.expected.includes(topIds[0]);
+        const isHit3 = topIds.some((id) => item.expected.includes(id));
+        if (isHit1) hitAt1 += 1;
+        if (isHit3) {
+          hitAt3 += 1;
+        } else {
+          misses.push(`"${item.query}" -> got [${topIds.join(", ")}] expected [${item.expected.join("|")}]`);
+        }
+      }
+
+      const n = GATE7_BENCHMARK.length;
+      const recall1 = (hitAt1 / n) * 100;
+      const recall3 = (hitAt3 / n) * 100;
+      const avgLatencyMs = totalLatencyMs / n;
+
+      if (misses.length > 0) {
+        console.warn(`   [Gate 7 Misses (${misses.length}/${n})]:\n   - ${misses.join("\n   - ")}`);
+      }
+
+      assert.ok(recall3 >= 90, `Expected Recall@3 >= 90%, got ${recall3.toFixed(1)}%`);
+      assert.ok(avgLatencyMs < 25, `Expected avg latency < 25ms, got ${avgLatencyMs.toFixed(2)}ms`);
+
+      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} | Queries=${n} | Recall@1=${recall1.toFixed(1)}% | Recall@3=${recall3.toFixed(1)}% (${hitAt3}/${n}) | Avg Latency=${avgLatencyMs.toFixed(2)}ms`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 8: Web Judge Verification Console HTML + REST APIs integrity
+    // -----------------------------------------------------------------------
+    await runGate("Gate 8: Web 现场验收大屏与全量 REST API 完整性", async () => {
+      const htmlRes = await fetch(`${baseUrl}/`);
+      assert.equal(htmlRes.status, 200);
+      const html = await htmlRes.text();
+      assert.ok(html.includes('<div id="root">'), "Dashboard index.html missing React root mount");
+
+      const ovRes = await fetch(`${baseUrl}/api/overview`);
+      assert.equal(ovRes.status, 200);
+      const ov = (await ovRes.json()) as {
+        tokens: { totalToolsRegistered: number; fullCatalogTokens: number };
+        gateway: { embedBackend: string };
+      };
+      assert.ok(ov.tokens.totalToolsRegistered >= 200);
+      assert.ok(ov.tokens.fullCatalogTokens >= 40000);
+
+      const cmpRes = await fetch(`${baseUrl}/api/benchmark/compare?turns=20`);
+      assert.equal(cmpRes.status, 200);
+      const cmp = (await cmpRes.json()) as {
+        points: unknown[];
+        totals: { liteRouterTokens: number; naiveDynamicTokens: number; savingsVsFullPct: number };
+      };
+      assert.equal(cmp.points.length, 20);
+      assert.ok(cmp.totals.liteRouterTokens < cmp.totals.naiveDynamicTokens);
+      assert.ok(cmp.totals.savingsVsFullPct > 80);
+
+      const inspRes = await fetch(`${baseUrl}/api/router/inspect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ queries: ["查询昨日退货订单"], topK: 4 })
+      });
+      assert.equal(inspRes.status, 200);
+      const insp = (await inspRes.json()) as {
+        candidates: Array<{ rrfScore: number }>;
+        topToolSchemaComparison: { compressionPct: number } | null;
+      };
+      assert.ok(insp.candidates.length >= 3);
+      assert.ok(insp.topToolSchemaComparison && insp.topToolSchemaComparison.compressionPct >= 70);
+
+      const chatRes = await fetch(`${baseUrl}/api/playground/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "帮我查一下店铺昨天待处理退货列表", turn: 1 })
+      });
+      assert.equal(chatRes.status, 200);
+      const chat = (await chatRes.json()) as {
+        strategy: string;
+        tokenAccounting: { savingsVsFullPct: number };
+      };
+      assert.equal(chat.strategy, "turn1_zero_rtt_preroute");
+      assert.ok(chat.tokenAccounting.savingsVsFullPct > 90);
+
+      return `GET / (React SPA 200) + /api/overview + /api/benchmark/compare (20 turns, -${cmp.totals.savingsVsFullPct}%) + /api/router/inspect (-${insp.topToolSchemaComparison.compressionPct}% schema) + /api/playground/chat all verified`;
+    });
+  } finally {
+    await httpHandle.close();
+  }
+
+  console.log("\n=================================================================");
+  console.log(` ALL ${results.length}/${results.length} ACCEPTANCE GATES PASSED! 🎉`);
+  console.log("=================================================================");
+}
+
+main().catch((err) => {
+  console.error("\nVerification failed:", err);
+  process.exit(1);
+});

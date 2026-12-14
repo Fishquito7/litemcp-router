@@ -1,0 +1,184 @@
+{
+  "gateway": {
+    "name": "litemcp-router",
+    "version": "1.0.0",
+    "defaultMode": "proxy",
+    "publicBaseUrl": "http://localhost:3088"
+  },
+  "router": {
+    "rrfK": 20,
+    "bm25Weight": 0.45,
+    "vectorWeight": 0.55,
+    "markovAlpha": 0.015,
+    "defaultTopK": 4,
+    "maxTopK": 8,
+    "highConfidenceThreshold": 0.038,
+    "localModelDir": "./models/opc-router-embed-q8",
+    "remoteModelId": "Xenova/bge-small-zh-v1.5",
+    "downloadTimeoutMs": 20000
+  },
+  "optimizer": {
+    "payloadMaxTokens": 1000,
+    "pageSize": 10,
+    "pageTtlMs": 600000,
+    "cacheHitDiscount": 0.1,
+    "pricePerMillionInputRmb": 2.0,
+    "pricePerMillionOutputRmb": 8.0
+  },
+  "pool": {
+    "defaultIdleTtlMs": 300000,
+    "reaperIntervalMs": 5000,
+    "enableSandboxCatalog": true
+  },
+  "servers": [
+    {
+      "id": "local-echo-mcp",
+      "name": "本地真实子进程 MCP (Echo & Diagnostics)",
+      "domain": "dev",
+      "transport": "stdio",
+      "command": "node",
+      "args": ["dist/pool/downstreamEchoServer.js"],
+      "devCommand": "npx",
+      "devArgs": ["tsx", "src/pool/downstreamEchoServer.ts"],
+      "idleTtlMs": 300000,
+      "enabled": true,
+      "description": "真实 Node.js stdio 子进程 MCP Server，平时休眠 0 MB 内存，仅参数预校验通过后按需懒唤醒",
+      "cachedTools": [
+        {
+          "name": "ping_service",
+          "description": "对本地真实子进程 MCP 服务发起健康探活与延迟测量，返回子进程真实 PID、运行时长与系统回显消息。Ping local downstream stdio MCP subprocess and return real PID and echo message.",
+          "tagsZh": ["探活", "心跳", "检测", "本地子进程", "懒唤醒", "回显", "ping", "diagnostics"],
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "description": "需要子进程原样回显并记录时间戳的测试消息文本"
+              },
+              "repeat": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "default": 1,
+                "description": "回显重复次数，范围 1 到 5"
+              },
+              "include_process_stats": {
+                "type": "boolean",
+                "default": true,
+                "description": "是否附带子进程真实 PID、内存占用与启动耗时"
+              }
+            },
+            "required": ["message"],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "compute_unit_economics",
+          "description": "在独立本地子进程中精确计算 OPC 超级个体单人公司项目的单位经济模型（毛利率、回本周期、ROI 与现金流敏感性）。Compute unit economics metrics inside isolated downstream subprocess.",
+          "tagsZh": ["单位经济", "毛利率", "回本周期", "ROI", "成本核算", "子进程计算", "测算"],
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "monthly_revenue_yuan": {
+                "type": "number",
+                "minimum": 0,
+                "description": "月度预估营收金额（人民币元）"
+              },
+              "variable_cost_yuan": {
+                "type": "number",
+                "minimum": 0,
+                "description": "月度可变成本（含 Token 消耗、算力、物流等，人民币元）"
+              },
+              "fixed_cost_yuan": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0,
+                "description": "月度固定成本（服务器、域名、SaaS 订阅等，人民币元）"
+              },
+              "initial_investment_yuan": {
+                "type": "number",
+                "minimum": 0,
+                "default": 10000,
+                "description": "初期一次性投入资金（人民币元）"
+              }
+            },
+            "required": ["monthly_revenue_yuan", "variable_cost_yuan"],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "inspect_payload_digest",
+          "description": "在真实本地子进程中对输入的结构化 JSON 载荷执行字段统计、SHA-256 摘要签名与合规脱敏体检。Inspect JSON payload digest and field statistics in real stdio subprocess.",
+          "tagsZh": ["摘要", "哈希", "签名", "脱敏", "载荷体检", "JSON校验", "子进程"],
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "payload": {
+                "type": "object",
+                "description": "待计算摘要与字段体检的结构化 JSON 对象"
+              },
+              "mask_sensitive": {
+                "type": "boolean",
+                "default": true,
+                "description": "是否对手机号、身份证号、API Key 等敏感字段执行脱敏标记"
+              },
+              "algorithm": {
+                "type": "string",
+                "enum": ["sha256", "sha512", "md5"],
+                "default": "sha256",
+                "description": "摘要哈希算法类型"
+              }
+            },
+            "required": ["payload"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  ],
+  "rolePacks": [
+    {
+      "id": "dev",
+      "name": "独立全栈研发包",
+      "track": "赛道一：AI工具与基础技术",
+      "description": "覆盖代码托管、数据库运维、云原生发布与线上告警排障的独立全栈 OPC 工具集",
+      "servers": ["github-mcp", "postgres-mcp", "cloud-ops-mcp", "sentry-monitor-mcp", "local-echo-mcp"]
+    },
+    {
+      "id": "manufacturing",
+      "name": "智能制造与工业运维包",
+      "track": "赛道二：智能制造与工业互联网",
+      "description": "覆盖产线 MES 排产、IoT PLC 设备巡检与工业质检视觉缺陷分析的轻量工厂工具集",
+      "servers": ["mes-production-mcp", "iot-plc-inspect-mcp", "quality-vision-mcp"]
+    },
+    {
+      "id": "agriculture",
+      "name": "智慧农业与溯源营销包",
+      "track": "赛道三：智慧农业与乡村振兴",
+      "description": "覆盖大棚温湿度/灌溉传感联动与农产品区块溯源品控的现代新农人 OPC 工具集",
+      "servers": ["smart-farm-sensor-mcp", "agri-trace-mcp"]
+    },
+    {
+      "id": "tourism",
+      "name": "文旅文创与景区运营包",
+      "track": "赛道四：文旅文创与城市更新",
+      "description": "覆盖海派文旅 IP 策划、衍生品授权与景区票务客流 CRM 的独立主理人工具集",
+      "servers": ["shanghai-cultural-ip-mcp", "scenic-ticket-crm-mcp"]
+    },
+    {
+      "id": "aigc",
+      "name": "AIGC 自媒体与数字 IP 包",
+      "track": "赛道五：AIGC内容与数字创意",
+      "description": "覆盖小红书矩阵选题发布、短视频切片成片流水线与数字版权存证的自媒体一人公司工具集",
+      "servers": ["xiaohongshu-matrix-mcp", "short-video-pipeline-mcp", "asset-copyright-mcp"]
+    },
+    {
+      "id": "ecommerce",
+      "name": "数字电商与新零售运营包",
+      "track": "赛道六：数字电商与新零售 (+ OPC 通用财税)",
+      "description": "覆盖电商订单退货售后、直播间场控脚本、飞书多维表格协同与一人公司开票报税工具集",
+      "servers": ["shop-order-refund-mcp", "live-stream-assistant-mcp", "feishu-workspace-mcp", "opc-finance-tax-mcp"]
+    }
+  ]
+}
