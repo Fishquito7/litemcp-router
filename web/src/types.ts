@@ -388,7 +388,7 @@ export interface PublicCustomMcpServer {
     toolId: string;
     name: string;
     description: string;
-    inputSchema: Record<string, unknown>;
+    requiredParams?: string[];
   }>;
   lastSyncAt: string | null;
   lastError: string | null;

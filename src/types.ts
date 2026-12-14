@@ -165,7 +165,7 @@ export interface PublicCustomMcpServer {
     toolId: string;
     name: string;
     description: string;
-    inputSchema: JsonSchemaObject;
+    requiredParams?: string[];
   }>;
   lastSyncAt: string | null;
   lastError: string | null;

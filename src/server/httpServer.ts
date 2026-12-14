@@ -15,6 +15,7 @@ import {
   countTokens,
   toNativeMcpToolSchema
 } from "../optimizer/tokenLedger.js";
+import { inspectLocalStdioDirectory } from "../pool/stdioResolver.js";
 import type {
   CustomServerAuthConfig,
   CustomServerTransport,
@@ -801,6 +802,21 @@ export async function createHttpGatewayServer(options: {
     res.json({ ok: true, servers });
   });
 
+  app.post("/api/servers/stdio/inspect-dir", auth.requireUser, (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const dirPath = typeof body.dirPath === "string" ? body.dirPath.trim() : "";
+      if (!dirPath) {
+        res.status(400).json({ ok: false, error: "请输入本地 MCP 目录路径" });
+        return;
+      }
+      const inspected = inspectLocalStdioDirectory(dirPath);
+      res.json({ ok: true, inspected });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post("/api/servers/oauth/discover", auth.requireUser, async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -898,6 +914,9 @@ export async function createHttpGatewayServer(options: {
       }
 
       runtime.router.invalidateUserOverlay(uid);
+      if (syncOk) {
+        void runtime.router.warmUserOverlay(uid);
+      }
       const fresh = runtime.store.getInternalCustomServerById(created.id, uid) ?? created;
       res.status(201).json({
         ok: true,
@@ -991,6 +1010,7 @@ export async function createHttpGatewayServer(options: {
       }
       const synced = await runtime.pool.syncUserServer(uid, serverId);
       runtime.router.invalidateUserOverlay(uid);
+      void runtime.router.warmUserOverlay(uid);
       res.json({
         ok: true,
         discoveredToolsCount: synced.discoveredTools.length,

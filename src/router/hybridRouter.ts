@@ -57,6 +57,7 @@ export class HybridSemanticRouter {
   private toolIndexById = new Map<string, number>();
   private embeddingMatrix: Float32Array = new Float32Array(0);
   private readonly userOverlays = new Map<string, UserRouterOverlay>();
+  private readonly userOverlayBuilds = new Map<string, Promise<UserRouterOverlay | null>>();
   private initialized = false;
 
   constructor(deps: {
@@ -103,6 +104,23 @@ export class HybridSemanticRouter {
 
   invalidateUserOverlay(userId: string): void {
     this.userOverlays.delete(userId);
+    this.userOverlayBuilds.delete(userId);
+  }
+
+  /**
+   * Asynchronously pre-computes & caches a user's custom tool ONNX overlay right after sync,
+   * so large custom servers (e.g. 285 tools) route in <10ms on the very first search.
+   */
+  async warmUserOverlay(userId: string): Promise<void> {
+    if (!this.initialized) return;
+    try {
+      await this.getOrBuildUserOverlay(userId);
+    } catch (err) {
+      logger.warn("HybridRouter", "Background user overlay warmup failed", {
+        userId,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
   }
 
   private async getOrBuildUserOverlay(userId?: string): Promise<UserRouterOverlay | null> {
@@ -125,32 +143,51 @@ export class HybridSemanticRouter {
       return existing;
     }
 
-    const bm25 = new Bm25ToolIndex();
-    bm25.buildIndex(customTools);
-
-    const indexTexts = customTools.map(buildToolIndexText);
-    const embeddingMatrix = await this.embedder.embedDocuments(indexTexts, { skipDiskCache: true });
-
-    const toolById = new Map<string, ToolDefinition>();
-    const rawTokensById = new Map<string, number>();
-    const distilledTokensById = new Map<string, number>();
-    for (const t of customTools) {
-      toolById.set(t.toolId, t);
-      rawTokensById.set(t.toolId, countJsonTokens(toNativeMcpToolSchema(t)));
-      distilledTokensById.set(t.toolId, countTokens(this.distiller.distillSignature(t)));
+    const inFlight = this.userOverlayBuilds.get(userId);
+    if (inFlight) {
+      return inFlight;
     }
 
-    const overlay: UserRouterOverlay = {
-      signature,
-      tools: customTools,
-      toolById,
-      rawTokensById,
-      distilledTokensById,
-      bm25,
-      embeddingMatrix
-    };
-    this.userOverlays.set(userId, overlay);
-    return overlay;
+    const buildPromise = (async (): Promise<UserRouterOverlay | null> => {
+      const bm25 = new Bm25ToolIndex();
+      bm25.buildIndex(customTools);
+
+      const indexTexts = customTools.map(buildToolIndexText);
+      // Persist disk cache for large custom toolsets (>= 20 tools, e.g. 285-tool servers) so restarts are instant
+      const embeddingMatrix = await this.embedder.embedDocuments(indexTexts, {
+        skipDiskCache: customTools.length < 20
+      });
+
+      const toolById = new Map<string, ToolDefinition>();
+      const rawTokensById = new Map<string, number>();
+      const distilledTokensById = new Map<string, number>();
+      for (const t of customTools) {
+        toolById.set(t.toolId, t);
+        rawTokensById.set(t.toolId, countJsonTokens(toNativeMcpToolSchema(t)));
+        distilledTokensById.set(t.toolId, countTokens(this.distiller.distillSignature(t)));
+      }
+
+      const overlay: UserRouterOverlay = {
+        signature,
+        tools: customTools,
+        toolById,
+        rawTokensById,
+        distilledTokensById,
+        bm25,
+        embeddingMatrix
+      };
+      this.userOverlays.set(userId, overlay);
+      return overlay;
+    })();
+
+    this.userOverlayBuilds.set(userId, buildPromise);
+    try {
+      return await buildPromise;
+    } finally {
+      if (this.userOverlayBuilds.get(userId) === buildPromise) {
+        this.userOverlayBuilds.delete(userId);
+      }
+    }
   }
 
   getEmbedBackend() {

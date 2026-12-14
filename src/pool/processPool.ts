@@ -20,6 +20,7 @@ import type {
 } from "../types.js";
 import { logger } from "../utils/logger.js";
 import { DOMAIN_ZH_MAP, OpcSandboxCatalog } from "./opcSandboxCatalog.js";
+import { inspectLocalStdioDirectory, stripOuterQuotes } from "./stdioResolver.js";
 
 interface RealServerHandle {
   config: ConfiguredDownstreamServer;
@@ -794,13 +795,25 @@ export class SouthboundProcessPool {
         );
 
         let transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport;
+        const stderrLines: string[] = [];
 
         if (server.transport === "stdio") {
           const root = getProjectRoot();
-          const rawCmd = server.command?.trim() || "";
+          let rawCmd = stripOuterQuotes(server.command || "");
+          let rawArgs = (server.args ?? []).map((a) => stripOuterQuotes(String(a)));
+          let rawCwd = server.cwd ? stripOuterQuotes(server.cwd) : "";
           if (!rawCmd) throw new Error("stdio 服务缺少启动命令");
+
+          // If rawCmd points to a directory (e.g. C:\Users\...\REA-MCP), auto-resolve its launcher
+          if (fs.existsSync(rawCmd) && fs.statSync(rawCmd).isDirectory()) {
+            const inspected = inspectLocalStdioDirectory(rawCmd);
+            rawCmd = inspected.command;
+            if (rawArgs.length === 0) rawArgs = inspected.args;
+            if (!rawCwd) rawCwd = inspected.cwd;
+          }
+
           const resolvedCmd = rawCmd === "node" ? process.execPath : rawCmd;
-          const cwd = server.cwd ? path.resolve(root, server.cwd) : root;
+          const cwd = rawCwd ? path.resolve(root, rawCwd) : root;
           if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
             throw new Error(`工作目录不存在: ${cwd}`);
           }
@@ -815,15 +828,19 @@ export class SouthboundProcessPool {
 
           transport = new StdioClientTransport({
             command: resolvedCmd,
-            args: server.args ?? [],
+            args: rawArgs,
             cwd,
             env: mergedEnv,
             stderr: "pipe"
           });
           if (transport.stderr) {
             transport.stderr.on("data", (chunk: Buffer) => {
-              const line = chunk.toString("utf8").trim();
-              if (line) {
+              const text = chunk.toString("utf8");
+              for (const rawLine of text.split(/\r?\n/)) {
+                const line = rawLine.trim();
+                if (!line) continue;
+                stderrLines.push(line);
+                if (stderrLines.length > 12) stderrLines.shift();
                 logger.debug(`CustomStdio:${server.slug}`, line);
               }
             });
@@ -854,12 +871,18 @@ export class SouthboundProcessPool {
 
         const connectTimeout = new Promise<never>((_, reject) => {
           const t = setTimeout(() => {
-            reject(new Error(`连接自定义 MCP 服务 "${server.name}" 超时 (15s)`));
-          }, 15_000);
+            reject(new Error(`连接自定义 MCP 服务 "${server.name}" 超时 (30s)`));
+          }, 30_000);
           t.unref();
         });
 
-        await Promise.race([client.connect(transport), connectTimeout]);
+        try {
+          await Promise.race([client.connect(transport), connectTimeout]);
+        } catch (connectErr) {
+          const baseMsg = connectErr instanceof Error ? connectErr.message : String(connectErr);
+          const tailErr = stderrLines.slice(-4).join(" | ");
+          throw new Error(tailErr ? `${baseMsg}（子进程 stderr: ${tailErr}）` : baseMsg);
+        }
 
         handle.client = client;
         handle.transport = transport;

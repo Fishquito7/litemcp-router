@@ -168,13 +168,24 @@ function formFromExisting(srv: PublicCustomMcpServer): ServerFormState {
   };
 }
 
+function stripQuotes(s: string): string {
+  const t = s.trim();
+  if (
+    (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+    (t.startsWith("'") && t.endsWith("'") && t.length >= 2)
+  ) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
 function parseArgsText(text: string): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   if (trimmed.startsWith("[")) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) return parsed.map((v) => String(v));
+      if (Array.isArray(parsed)) return parsed.map((v) => stripQuotes(String(v)));
     } catch {
       // fall through to line/token parsing
     }
@@ -182,12 +193,12 @@ function parseArgsText(text: string): string[] {
   if (trimmed.includes("\n")) {
     return trimmed
       .split(/\r?\n/)
-      .map((s) => s.trim())
+      .map((s) => stripQuotes(s))
       .filter(Boolean);
   }
   // Split shell-like single line respecting quotes
   const matches = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-  return matches.map((m) => m.replace(/^["']|["']$/g, ""));
+  return matches.map((m) => stripQuotes(m));
 }
 
 function rowsToRecord(rows: KvRow[]): Record<string, string> | undefined {
@@ -248,6 +259,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
   // Custom server expansion & inline tool test
   const [expandedCustomServer, setExpandedCustomServer] = useState<string | null>(null);
+  const [customToolSearch, setCustomToolSearch] = useState("");
   const [testingToolId, setTestingToolId] = useState<string | null>(null);
   const [testArgsJson, setTestArgsJson] = useState("{}");
   const [testOutput, setTestOutput] = useState<string | null>(null);
@@ -261,6 +273,8 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const [jsonImportText, setJsonImportText] = useState("");
   const [saving, setSaving] = useState(false);
   const [discovering, setDiscovering] = useState(false);
+  const [localDirPath, setLocalDirPath] = useState("");
+  const [inspectingDir, setInspectingDir] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedCallback, setCopiedCallback] = useState(false);
   const [showOAuthAdvanced, setShowOAuthAdvanced] = useState(false);
@@ -341,20 +355,88 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     setModalOpen(true);
   };
 
+  const handleInspectLocalDir = async () => {
+    const raw = localDirPath.trim();
+    if (!raw) {
+      setFormError("请粘贴本地 MCP 目录路径，例如 C:\\Users\\fishq\\Desktop\\REA-MCP");
+      return;
+    }
+    setInspectingDir(true);
+    setFormError(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        inspected: {
+          name: string;
+          slug: string;
+          description: string;
+          command: string;
+          args: string[];
+          cwd: string;
+          env?: Record<string, string>;
+          detectedFrom: string;
+        };
+      }>("/api/servers/stdio/inspect-dir", {
+        method: "POST",
+        body: JSON.stringify({ dirPath: raw })
+      });
+      const info = res.inspected;
+      setForm((prev) => ({
+        ...prev,
+        name: prev.name.trim() || info.name,
+        slug: prev.slug.trim() || info.slug,
+        description: prev.description.trim() || info.description,
+        transport: "stdio",
+        command: info.command,
+        argsText: info.args.join("\n"),
+        cwd: info.cwd,
+        envRows: info.env
+          ? Object.entries(info.env).map(([key, value]) => ({ key, value }))
+          : prev.envRows
+      }));
+      setNotice({
+        type: "success",
+        text: `已从 ${info.detectedFrom} 自动识别本地 MCP 启动命令与参数，点击「确认添加」即可完成托管与同步。`
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInspectingDir(false);
+    }
+  };
+
   const handleParseJsonImport = () => {
     setFormError(null);
     try {
       const parsed = JSON.parse(jsonImportText) as Record<string, unknown>;
-      const serversObj = (parsed.mcpServers && typeof parsed.mcpServers === "object"
-        ? parsed.mcpServers
-        : parsed) as Record<string, Record<string, unknown>>;
-      const entries = Object.entries(serversObj).filter(
-        ([, v]) => v && typeof v === "object" && !Array.isArray(v)
-      );
-      if (entries.length === 0) {
-        throw new Error("未找到有效的 MCP Server 对象，请粘贴标准 mcpServers JSON");
+      let keyName = "custom_mcp";
+      let cfg: Record<string, unknown> | null = null;
+
+      if (parsed.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers)) {
+        const entries = Object.entries(parsed.mcpServers as Record<string, Record<string, unknown>>).filter(
+          ([, v]) => v && typeof v === "object" && !Array.isArray(v)
+        );
+        if (entries.length > 0) {
+          [keyName, cfg] = entries[0];
+        }
+      } else if (typeof parsed.command === "string" || typeof parsed.url === "string") {
+        // Direct single-server JSON object without outer `mcpServers` wrapper
+        keyName = typeof parsed.name === "string" ? parsed.name : "custom_mcp";
+        cfg = parsed;
+      } else {
+        const entries = Object.entries(parsed).filter(
+          ([, v]) => v && typeof v === "object" && !Array.isArray(v)
+        );
+        if (entries.length > 0) {
+          keyName = entries[0][0];
+          cfg = entries[0][1] as Record<string, unknown>;
+        }
       }
-      const [keyName, cfg] = entries[0];
+
+      if (!cfg) {
+        throw new Error("未找到有效的 MCP Server 对象，请粘贴 mcpServers JSON 或包含 command/url 的对象");
+      }
+
       const isHttp = typeof cfg.url === "string" && cfg.url.trim().length > 0;
 
       const next = createEmptyForm(isHttp ? "http" : "stdio");
@@ -364,7 +446,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
         .replace(/[^a-z0-9_]+/g, "_")
         .replace(/^_+|_+$/g, "");
       if (isHttp) {
-        next.url = String(cfg.url);
+        next.url = stripQuotes(String(cfg.url));
         if (cfg.transport === "sse" || cfg.type === "sse") {
           next.httpProtocol = "sse";
         }
@@ -385,9 +467,9 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
         }
         next.headerRows = remainingHeaders;
       } else {
-        next.command = typeof cfg.command === "string" ? cfg.command : "npx";
-        next.argsText = Array.isArray(cfg.args) ? cfg.args.map(String).join("\n") : "";
-        if (typeof cfg.cwd === "string") next.cwd = cfg.cwd;
+        next.command = typeof cfg.command === "string" ? stripQuotes(cfg.command) : "npx";
+        next.argsText = Array.isArray(cfg.args) ? cfg.args.map((a) => stripQuotes(String(a))).join("\n") : "";
+        if (typeof cfg.cwd === "string") next.cwd = stripQuotes(cfg.cwd);
         const rawEnv =
           cfg.env && typeof cfg.env === "object" ? (cfg.env as Record<string, string>) : {};
         next.envRows = Object.entries(rawEnv).map(([k, v]) => ({ key: k, value: String(v) }));
@@ -490,9 +572,9 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       };
 
       if (form.transport === "stdio") {
-        payload.command = form.command.trim();
+        payload.command = stripQuotes(form.command);
         payload.args = parseArgsText(form.argsText);
-        payload.cwd = form.cwd.trim() || undefined;
+        payload.cwd = form.cwd.trim() ? stripQuotes(form.cwd) : undefined;
         payload.env = rowsToRecord(form.envRows) ?? {};
       } else {
         payload.url = form.url.trim();
@@ -1331,69 +1413,105 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             尚未发现工具，请先确认鉴权状态后点击「同步工具」。
                           </div>
                         ) : (
-                          <div className="space-y-2">
-                            {srv.tools.map((tool) => {
-                              const isTestingThis = testingToolId === tool.toolId;
-                              return (
-                                <div
-                                  key={tool.toolId}
-                                  className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 text-xs"
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div>
-                                      <span className="font-mono font-semibold text-[#4D6BFE]">
-                                        {tool.toolId}
-                                      </span>
-                                      <p className="mt-0.5 text-[11px] text-slate-600">
-                                        {tool.description}
-                                      </p>
-                                    </div>
-                                    <button
-                                      onClick={() => {
-                                        if (isTestingThis) {
-                                          setTestingToolId(null);
-                                          setTestOutput(null);
-                                        } else {
-                                          setTestingToolId(tool.toolId);
-                                          setTestArgsJson("{}");
-                                          setTestOutput(null);
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                          <div className="space-y-2.5">
+                            {srv.tools.length > 10 && (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="relative max-w-xs flex-1">
+                                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                                  <input
+                                    type="text"
+                                    value={customToolSearch}
+                                    onChange={(e) => setCustomToolSearch(e.target.value)}
+                                    placeholder={`在 ${srv.tools.length} 个工具中搜索…`}
+                                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                                  />
+                                </div>
+                                <span className="text-[11px] text-slate-400">
+                                  共 {srv.tools.length} 个工具，默认展示前 40 条匹配项
+                                </span>
+                              </div>
+                            )}
+                            <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                              {srv.tools
+                                .filter((tool) => {
+                                  const kw = customToolSearch.trim().toLowerCase();
+                                  if (!kw) return true;
+                                  return (
+                                    tool.toolId.toLowerCase().includes(kw) ||
+                                    tool.description.toLowerCase().includes(kw)
+                                  );
+                                })
+                                .slice(0, 40)
+                                .map((tool) => {
+                                  const isTestingThis = testingToolId === tool.toolId;
+                                  return (
+                                    <div
+                                      key={tool.toolId}
+                                      className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 text-xs"
                                     >
-                                      <Play className="h-3 w-3" />
-                                      {isTestingThis ? "收起试调" : "在线试调"}
-                                    </button>
-                                  </div>
-
-                                  {isTestingThis && (
-                                    <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
-                                      <div className="flex flex-col gap-2 sm:flex-row">
-                                        <textarea
-                                          rows={2}
-                                          value={testArgsJson}
-                                          onChange={(e) => setTestArgsJson(e.target.value)}
-                                          placeholder='输入工具 JSON 参数，例如 {"message": "hello"}'
-                                          className="flex-1 rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
-                                        />
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-mono font-semibold text-[#4D6BFE]">
+                                              {tool.toolId}
+                                            </span>
+                                            {tool.requiredParams && tool.requiredParams.length > 0 && (
+                                              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 ring-1 ring-slate-200">
+                                                req: {tool.requiredParams.join(", ")}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-600">
+                                            {tool.description}
+                                          </p>
+                                        </div>
                                         <button
-                                          onClick={() => void handleRunCustomToolTest(tool.toolId)}
-                                          disabled={testingBusy}
-                                          className="self-start rounded-lg bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                                          onClick={() => {
+                                            if (isTestingThis) {
+                                              setTestingToolId(null);
+                                              setTestOutput(null);
+                                            } else {
+                                              setTestingToolId(tool.toolId);
+                                              setTestArgsJson("{}");
+                                              setTestOutput(null);
+                                            }
+                                          }}
+                                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
                                         >
-                                          {testingBusy ? "执行中…" : "发送调用"}
+                                          <Play className="h-3 w-3" />
+                                          {isTestingThis ? "收起试调" : "在线试调"}
                                         </button>
                                       </div>
-                                      {testOutput && (
-                                        <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
-                                          {testOutput}
-                                        </pre>
+
+                                      {isTestingThis && (
+                                        <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                                          <div className="flex flex-col gap-2 sm:flex-row">
+                                            <textarea
+                                              rows={2}
+                                              value={testArgsJson}
+                                              onChange={(e) => setTestArgsJson(e.target.value)}
+                                              placeholder='输入工具 JSON 参数，例如 {"message": "hello"}'
+                                              className="flex-1 rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                                            />
+                                            <button
+                                              onClick={() => void handleRunCustomToolTest(tool.toolId)}
+                                              disabled={testingBusy}
+                                              className="self-start rounded-lg bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                                            >
+                                              {testingBusy ? "执行中…" : "发送调用"}
+                                            </button>
+                                          </div>
+                                          {testOutput && (
+                                            <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
+                                              {testOutput}
+                                            </pre>
+                                          )}
+                                        </div>
                                       )}
                                     </div>
-                                  )}
-                                </div>
-                              );
-                            })}
+                                  );
+                                })}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1831,6 +1949,33 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   {/* Transport Specific Fields */}
                   {form.transport === "stdio" ? (
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      {/* Quick Local Directory Auto-Detect */}
+                      {!editingServer && (
+                        <div className="rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/60 p-3">
+                          <label className="mb-1.5 block text-[11px] font-medium text-slate-700">
+                            快速托管本地 MCP 文件夹（自动读取 mcp-config.example.json / start-*-mcp.cmd / package.json）
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={localDirPath}
+                              onChange={(e) => setLocalDirPath(e.target.value)}
+                              placeholder='直接粘贴目录路径，例如 "C:\Users\fishq\Desktop\REA-MCP"'
+                              className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleInspectLocalDir()}
+                              disabled={inspectingDir}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#4D6BFE] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                            >
+                              <Sparkles className="h-3.5 w-3.5" />
+                              {inspectingDir ? "识别中…" : "自动识别"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="sm:col-span-1">
                           <label className="mb-1 block text-xs font-medium text-slate-700">

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getProjectRoot } from "../config/loadConfig.js";
+import { inspectLocalStdioDirectory, stripOuterQuotes } from "../pool/stdioResolver.js";
 import type {
   ConfiguredCachedTool,
   CustomMcpServerRecord,
@@ -1180,7 +1181,7 @@ export class PlatformStore {
         toolId: `${dec.slug}__${t.name}`,
         name: t.name,
         description: t.description,
-        inputSchema: t.inputSchema
+        requiredParams: Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : []
       })),
       lastSyncAt: dec.lastSyncAt,
       lastError: dec.lastError,
@@ -1368,10 +1369,18 @@ export class PlatformStore {
     let url: string | undefined;
 
     if (transport === "stdio") {
-      command = input.command?.trim();
+      command = input.command ? stripOuterQuotes(input.command) : "";
       if (!command) throw new Error("stdio 托管模式必须填写启动命令 (command)");
-      args = Array.isArray(input.args) ? input.args.map((a) => String(a)) : [];
-      cwd = input.cwd?.trim() || undefined;
+      args = Array.isArray(input.args) ? input.args.map((a) => stripOuterQuotes(String(a))) : [];
+      cwd = input.cwd?.trim() ? stripOuterQuotes(input.cwd) : undefined;
+
+      // If user pasted a local MCP project directory directly into command, auto-resolve its launcher!
+      if (fs.existsSync(command) && fs.statSync(command).isDirectory()) {
+        const inspected = inspectLocalStdioDirectory(command);
+        command = inspected.command;
+        if (args.length === 0) args = inspected.args;
+        if (!cwd) cwd = inspected.cwd;
+      }
     } else {
       url = input.url?.trim();
       if (!url) throw new Error("http 托管模式必须填写 MCP 端点 URL");
@@ -1458,14 +1467,21 @@ export class PlatformStore {
 
     if (current.transport === "stdio") {
       if (patch.command !== undefined) {
-        if (!patch.command.trim()) throw new Error("command 不能为空");
-        nextCommand = patch.command.trim();
+        const cleaned = stripOuterQuotes(patch.command);
+        if (!cleaned) throw new Error("command 不能为空");
+        nextCommand = cleaned;
       }
       if (patch.args !== undefined) {
-        nextArgs = patch.args.map((a) => String(a));
+        nextArgs = patch.args.map((a) => stripOuterQuotes(String(a)));
       }
       if (patch.cwd !== undefined) {
-        nextCwd = patch.cwd.trim() || undefined;
+        nextCwd = patch.cwd.trim() ? stripOuterQuotes(patch.cwd) : undefined;
+      }
+      if (nextCommand && fs.existsSync(nextCommand) && fs.statSync(nextCommand).isDirectory()) {
+        const inspected = inspectLocalStdioDirectory(nextCommand);
+        nextCommand = inspected.command;
+        if (!nextArgs || nextArgs.length === 0) nextArgs = inspected.args;
+        if (!nextCwd) nextCwd = inspected.cwd;
       }
     } else {
       if (patch.url !== undefined) {
