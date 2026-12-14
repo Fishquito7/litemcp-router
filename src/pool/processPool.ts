@@ -139,6 +139,57 @@ export class SouthboundProcessPool {
     return Array.from(this.toolRegistry.values());
   }
 
+  /**
+   * For any enabled real downstream server that has no pre-configured `cachedTools`,
+   * temporarily wakes it once at startup to introspect `tools/list`, indexes its schemas,
+   * and immediately reaps it back to `dormant` (0 MB RAM).
+   * Servers with `cachedTools` (e.g., `local-echo-mcp`) skip this and stay dormant from 0ms.
+   */
+  async introspectUncachedRealServers(): Promise<void> {
+    for (const [serverId, handle] of this.realServers.entries()) {
+      if (handle.toolIds.length > 0) continue;
+      try {
+        await this.ensureRealServerReady(handle);
+        if (handle.client) {
+          const listRes = await handle.client.listTools();
+          for (const rawTool of listRes.tools ?? []) {
+            const toolId = `${handle.toolPrefix}__${rawTool.name}`;
+            const desc = rawTool.description ?? rawTool.name;
+            const schema = (rawTool.inputSchema ?? {
+              type: "object",
+              properties: {}
+            }) as ToolDefinition["inputSchema"];
+            const def: ToolDefinition = {
+              toolId,
+              serverId,
+              originalName: rawTool.name,
+              domain: handle.config.domain,
+              domainZh: DOMAIN_ZH_MAP[handle.config.domain],
+              description: desc,
+              summaryZh: desc.split("。")[0] ?? desc,
+              tagsZh: [serverId, rawTool.name],
+              inputSchema: schema,
+              source: handle.config.transport
+            };
+            this.toolRegistry.set(toolId, def);
+            handle.toolIds.push(toolId);
+          }
+          logger.info("ProcessPool", "Introspected uncached downstream MCP server and returning to dormant", {
+            serverId,
+            discoveredTools: handle.toolIds.length
+          });
+        }
+      } catch (err) {
+        logger.warn("ProcessPool", "Failed to introspect uncached downstream server on boot", {
+          serverId,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      } finally {
+        await this.reapServer(serverId);
+      }
+    }
+  }
+
   getTool(toolId: string): ToolDefinition | undefined {
     return this.toolRegistry.get(toolId);
   }

@@ -1,15 +1,194 @@
+export type UserRole = "admin" | "user";
+export type UserStatus = "active" | "suspended";
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  status: UserStatus;
+  balanceYuan: number;
+  grantedBalanceYuan: number;
+  topupBalanceYuan: number;
+  totalSpentYuan: number;
+  totalRequests: number;
+  totalBilledTokens: number;
+  totalSavedTokens: number;
+  totalSavedYuan: number;
+  createdAt: string;
+  lastLoginAt: string | null;
+  lastActiveAt: string | null;
+}
+
+export interface AdminUserItem extends PublicUser {
+  activeKeyCount: number;
+  totalKeyCount: number;
+}
+
+export interface PublicApiKey {
+  id: string;
+  userId: string;
+  name: string;
+  keyPrefix: string;
+  status: "active" | "revoked";
+  totalRequests: number;
+  totalTokens: number;
+  totalCostYuan: number;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface AdminApiKeyItem extends PublicApiKey {
+  username: string;
+  userRole: UserRole;
+}
+
+export interface UsageRecord {
+  id: string;
+  timestamp: string;
+  dateKey: string;
+  monthKey: string;
+  userId: string;
+  username: string;
+  apiKeyId: string | null;
+  apiKeyName: string;
+  channel: "mcp_http" | "playground" | "api_tool_call";
+  action: "search_tools" | "call_tool" | "playground";
+  toolId: string;
+  serverId: string;
+  inputTokens: number;
+  cacheHitTokens: number;
+  outputTokens: number;
+  rawBaselineTokens: number;
+  savedTokens: number;
+  baseCallFeeYuan: number;
+  tokenFeeYuan: number;
+  costYuan: number;
+  savedYuan: number;
+  latencyMs: number;
+  status: "ok" | "validation_blocked" | "error";
+  note?: string;
+}
+
+export interface DailyUsageBucket {
+  date: string;
+  dayLabel: string;
+  costYuan: number;
+  savedYuan: number;
+  inputTokens: number;
+  cacheHitTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  requests: number;
+}
+
+export interface UsageSummaryResponse {
+  ok: boolean;
+  user: PublicUser;
+  month: string;
+  apiKeyId: string;
+  totals: {
+    costYuan: number;
+    savedYuan: number;
+    requests: number;
+    searchRequests: number;
+    callRequests: number;
+    inputTokens: number;
+    cacheHitTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    savedTokens: number;
+    cacheHitRatePct: number;
+  };
+  dailySeries: DailyUsageBucket[];
+  byApiKey: Array<{
+    apiKeyId: string;
+    apiKeyName: string;
+    requests: number;
+    totalTokens: number;
+    costYuan: number;
+    savedYuan: number;
+  }>;
+  byTool: Array<{
+    toolId: string;
+    serverId: string;
+    requests: number;
+    totalTokens: number;
+    costYuan: number;
+    avgLatencyMs: number;
+  }>;
+  recentLogs: UsageRecord[];
+}
+
+export interface GatewayPricingSchedule {
+  currency: "CNY";
+  symbol: "¥";
+  signupTrialCreditYuan: number;
+  searchBaseFeeYuan: number;
+  callBaseFeeYuan: number;
+  inputCacheMissPer1MYuan: number;
+  inputCacheHitPer1MYuan: number;
+  outputPrunedPer1MYuan: number;
+  baselineLlmInputPer1MYuan: number;
+  baselineLlmOutputPer1MYuan: number;
+}
+
+export interface BalanceTransaction {
+  id: string;
+  userId: string;
+  type: "signup_bonus" | "admin_topup" | "admin_deduct";
+  amountYuan: number;
+  balanceAfterYuan: number;
+  operator: string;
+  memo: string;
+  createdAt: string;
+}
+
+export interface BillingTransactionsResponse {
+  ok: boolean;
+  user: PublicUser;
+  pricing: GatewayPricingSchedule;
+  transactions: BalanceTransaction[];
+}
+
+export interface AdminOverviewResponse {
+  ok: boolean;
+  month: string;
+  activeMcpSessions: number;
+  teamStats: {
+    totalUsers: number;
+    standardUsers: number;
+    activeUsers: number;
+    activeApiKeys: number;
+    totalApiKeys: number;
+    totalBalanceYuan: number;
+    totalLifetimeSpentYuan: number;
+    totalLifetimeRequests: number;
+    totalLifetimeSavedTokens: number;
+  };
+  monthlySummary: Omit<UsageSummaryResponse, "ok" | "user">;
+}
+
 export interface LedgerEvent {
   id: string;
   timestamp: string;
   sessionId: string;
-  mode: "proxy" | "mount";
-  action: string;
+  userId?: string;
+  username?: string;
+  apiKeyId?: string | null;
+  apiKeyName?: string;
+  mode: "proxy";
+  action: "search_tools" | "call_tool" | "playground";
   toolId?: string;
   queries?: string[];
   rawInputSchemaTokens: number;
   actualInputSchemaTokens: number;
   rawOutputTokens: number;
   prunedOutputTokens: number;
+  costYuan?: number;
+  savedYuan?: number;
   latencyMs: number;
   cacheHit: boolean;
   validationRejected?: boolean;
@@ -37,10 +216,11 @@ export interface TokenSummary {
 }
 
 export interface OverviewResponse {
+  user: PublicUser;
   gateway: {
     name: string;
     version: string;
-    defaultMode: "proxy" | "mount";
+    defaultMode: "proxy";
     publicBaseUrl: string;
     authRequired: boolean;
     llmConfigured: boolean;

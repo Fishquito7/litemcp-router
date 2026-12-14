@@ -7,7 +7,7 @@ export type OpcDomain =
   | "ecommerce"
   | "finance";
 
-export type GatewayMode = "proxy" | "mount";
+export type GatewayMode = "proxy";
 
 export type EmbedBackend = "local-onnx-q8" | "hf-onnx-q8" | "fallback-hash";
 
@@ -197,14 +197,20 @@ export interface LedgerEvent {
   id: string;
   timestamp: string;
   sessionId: string;
+  userId?: string;
+  username?: string;
+  apiKeyId?: string | null;
+  apiKeyName?: string;
   mode: GatewayMode;
-  action: "search_tools" | "call_tool" | "mount_tools" | "unmount_tools" | "native_call" | "playground";
+  action: "search_tools" | "call_tool" | "playground";
   toolId?: string;
   queries?: string[];
   rawInputSchemaTokens: number;
   actualInputSchemaTokens: number;
   rawOutputTokens: number;
   prunedOutputTokens: number;
+  costYuan?: number;
+  savedYuan?: number;
   latencyMs: number;
   cacheHit: boolean;
   validationRejected?: boolean;

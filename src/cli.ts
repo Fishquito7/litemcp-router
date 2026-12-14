@@ -16,7 +16,6 @@ interface CliOptions {
   transport: "http" | "stdio";
   port?: number;
   host?: string;
-  mode?: GatewayMode;
   configPath?: string;
   exportCatalogPath?: string;
   help: boolean;
@@ -38,9 +37,6 @@ function parseArgs(argv: string[]): CliOptions {
       opts.port = Number(argv[++i]);
     } else if (arg === "--host" && argv[i + 1]) {
       opts.host = argv[++i];
-    } else if (arg === "--mode" && argv[i + 1]) {
-      const m = argv[++i].toLowerCase();
-      if (m === "proxy" || m === "mount") opts.mode = m;
     } else if (arg === "--config" && argv[i + 1]) {
       opts.configPath = argv[++i];
     } else if (arg === "--export-catalog" && argv[i + 1]) {
@@ -58,8 +54,8 @@ function printHelp(): void {
       "LiteMCP-Router — Dual-Stack Semantic MCP Routing Gateway for OPC",
       "",
       "Usage:",
-      "  litemcp-router --http [--port 3088] [--mode proxy|mount]",
-      "  litemcp-router --stdio [--mode proxy|mount]",
+      "  litemcp-router --http [--port 3088]",
+      "  litemcp-router --stdio",
       "  litemcp-router --export-catalog <output.json>",
       ""
     ].join("\n")
@@ -74,7 +70,7 @@ async function main(): Promise<void> {
   }
 
   const config = loadRouterConfig(opts.configPath);
-  const mode: GatewayMode = opts.mode ?? config.gateway.defaultMode;
+  const mode: GatewayMode = "proxy";
 
   if (opts.exportCatalogPath) {
     const pool = new SouthboundProcessPool(config);

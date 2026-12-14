@@ -5,9 +5,8 @@
 ## 核心能力
 
 - **双栈同源引擎**：同一套路由与治理内核同时提供本地 `stdio` 通道（零 stdout 污染）与公网 `Streamable HTTP`（`/mcp`：`POST / GET / DELETE`）+ React 评委实时验收工作台（`/`）。
-- **KV-Cache 友好的双模工具暴露**：
-  - `proxy`（默认）：北向 `tools/list` 冻结为 2 个键序确定的极简元工具（`search_tools` / `call_tool`，约 `257 Tokens`），检索命中的工具以紧凑 TypeScript 函数签名尾部注入，100% 保护多轮长对话 Prefix KV-Cache。
-  - `mount`（`?mode=mount` / `--mode mount`）：支持 `mount_tools` / `unmount_tools` 动态挂载原生工具，并通过 `notifications/tools/list_changed` 实时推送客户端刷新工具栏。
+- **前缀冻结 · 100% 保护 Prefix KV-Cache（拒绝动态篡改 `tools/list`）**：
+  北向 `tools/list` 永远冻结为 2 个键序确定的极简元工具（`search_tools` / `call_tool`，固定 `257 Tokens`），绝不动态增删顶层工具列表（彻底规避朴素动态网关每轮破坏 KV-Cache 导致历史上下文 10 倍全价重算的陷阱）。检索命中的工具以紧凑 TypeScript 函数签名注入对话历史末尾（Tail Injection），兼顾 100% 客户端兼容性与缓存命中率。
 - **混合语义路由**：Node 原生 `Intl.Segmenter("zh-CN")` + `MiniSearch` BM25 + 本地 INT8 量化 ONNX 语义向量（`@huggingface/transformers` / `onnxruntime-node`，支持 `./models/opc-router-embed-q8/` 离线优先、`hf-mirror.com` 镜像与零网络降级保底）+ RRF 倒数秩融合 + Markov 工具共现提权。
 - **双向 Token 治理与按需懒唤醒**：
   - 入向：JSON Schema → 紧凑 TypeScript 签名蒸馏（实测 215 工具从 `40,922 Tokens` 压至首轮 `~362 Tokens`，压缩率 **99.1%**）；

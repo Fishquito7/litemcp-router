@@ -1,53 +1,116 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Activity,
   BarChart3,
   Boxes,
   Cpu,
+  KeyRound,
+  LogOut,
+  Menu,
   Plug,
   Radio,
+  ShieldAlert,
   Sparkles,
+  Wallet,
+  X,
   Zap
 } from "lucide-react";
+import { AdminPanel } from "./components/AdminPanel";
+import { ApiKeysPanel } from "./components/ApiKeysPanel";
 import { ArenaCompare } from "./components/ArenaCompare";
+import { AuthPage } from "./components/AuthPage";
+import { BillingPanel } from "./components/BillingPanel";
 import { JudgeConnectModal } from "./components/JudgeConnectModal";
 import { OpcRolePacks } from "./components/OpcRolePacks";
 import { RouteTraceView } from "./components/RouteTraceView";
-import { TokenLedgerPanel } from "./components/TokenLedgerPanel";
-import type { LedgerEvent, OverviewResponse, PacksResponse } from "./types";
+import { UsagePanel } from "./components/UsagePanel";
+import {
+  apiFetch,
+  getAuthToken,
+  setAuthToken,
+  setUnauthorizedHandler
+} from "./lib/api";
+import type { LedgerEvent, OverviewResponse, PacksResponse, PublicUser } from "./types";
 
-type TabId = "arena" | "ledger" | "router" | "packs";
+type NavTab = "usage" | "keys" | "billing" | "arena" | "router" | "packs" | "admin";
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>("arena");
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [activeTab, setActiveTab] = useState<NavTab>("usage");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [packs, setPacks] = useState<PacksResponse | null>(null);
   const [events, setEvents] = useState<LedgerEvent[]>([]);
   const [sseConnected, setSseConnected] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [refreshSignal, setRefreshSignal] = useState(0);
 
-  const fetchAll = useCallback(async () => {
-    try {
-      const [ovRes, pkRes] = await Promise.all([fetch("/api/overview"), fetch("/api/packs")]);
-      if (ovRes.ok) {
-        const ov = (await ovRes.json()) as OverviewResponse;
-        setOverview(ov);
-        setEvents(ov.recentEvents ?? []);
-      }
-      if (pkRes.ok) {
-        setPacks((await pkRes.json()) as PacksResponse);
-      }
-    } catch {
-      // ignore transient network errors
-    }
+  const handleLogout = useCallback(() => {
+    setAuthToken(null);
+    setUser(null);
+    setOverview(null);
+    setPacks(null);
+    setEvents([]);
+    setActiveTab("usage");
   }, []);
 
   useEffect(() => {
-    void fetchAll();
+    setUnauthorizedHandler(handleLogout);
+    return () => setUnauthorizedHandler(null);
+  }, [handleLogout]);
 
-    const es = new EventSource("/api/events");
+  // Restore session on page load
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+      return;
+    }
+    void apiFetch<{ ok: boolean; user: PublicUser }>("/api/auth/me")
+      .then((res) => {
+        if (res.user) setUser(res.user);
+      })
+      .catch(() => {
+        setAuthToken(null);
+      })
+      .finally(() => setAuthChecking(false));
+  }, []);
+
+  const fetchDashboardData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [ov, pk] = await Promise.all([
+        apiFetch<OverviewResponse>("/api/overview"),
+        apiFetch<PacksResponse>("/api/packs")
+      ]);
+      setOverview(ov);
+      setEvents(ov.recentEvents ?? []);
+      if (ov.user) setUser(ov.user);
+      setPacks(pk);
+    } catch {
+      // handled by apiFetch
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) return;
+    void fetchDashboardData();
+
+    const token = getAuthToken();
+    if (!token) return;
+    const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
+
+    es.addEventListener("usage", (msg) => {
+      try {
+        const payload = JSON.parse((msg as MessageEvent).data) as { user?: PublicUser };
+        if (payload.user) setUser(payload.user);
+        setRefreshSignal((s) => s + 1);
+      } catch {
+        // ignore parse errors
+      }
+    });
 
     es.addEventListener("ledger", (msg) => {
       try {
@@ -58,161 +121,310 @@ export default function App() {
         setEvents((prev) => [payload.event, ...prev].slice(0, 40));
         setOverview((prev) => (prev ? { ...prev, tokens: payload.summary } : prev));
       } catch {
-        // ignore parse failure
+        // ignore parse errors
       }
     });
 
     es.addEventListener("pool", () => {
-      void fetchAll();
+      void fetchDashboardData();
     });
 
     return () => {
       es.close();
     };
-  }, [fetchAll]);
+  }, [user?.id, fetchDashboardData]);
 
-  const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: "arena", label: "同屏三方实测台", icon: <Zap className="h-4 w-4" /> },
-    { id: "ledger", label: "KV-Cache 省钱账本", icon: <BarChart3 className="h-4 w-4" /> },
-    { id: "router", label: "混合语义路由解剖", icon: <Cpu className="h-4 w-4" /> },
-    { id: "packs", label: "OPC 六大赛道工具池", icon: <Boxes className="h-4 w-4" /> }
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F8FA] text-sm text-slate-500">
+        正在加载 LiteMCP-Router 开放平台…
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthPage
+        onAuthenticated={(u) => {
+          setUser(u);
+          setActiveTab("usage");
+        }}
+      />
+    );
+  }
+
+  const primaryNav: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+    { id: "usage", label: "用量信息", icon: <BarChart3 className="h-4 w-4" /> },
+    { id: "keys", label: "API keys", icon: <KeyRound className="h-4 w-4" /> },
+    { id: "billing", label: "余额与计价", icon: <Wallet className="h-4 w-4" /> }
   ];
 
-  return (
-    <div className="min-h-screen pb-12 text-slate-100">
-      {/* Top Control Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#070b14]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 shadow-lg shadow-cyan-500/20">
-              <Sparkles className="h-5 w-5 text-white" />
+  const workbenchNav: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
+    { id: "arena", label: "在线实测台", icon: <Zap className="h-4 w-4" /> },
+    { id: "router", label: "路由解剖台", icon: <Cpu className="h-4 w-4" /> },
+    { id: "packs", label: "OPC 工具池", icon: <Boxes className="h-4 w-4" /> }
+  ];
+
+  const renderSidebarContent = () => (
+    <div className="flex h-full flex-col justify-between bg-white">
+      <div>
+        {/* Brand */}
+        <div className="flex items-center gap-2.5 border-b border-slate-100 px-5 py-4">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#4D6BFE] text-white shadow-sm">
+            <Sparkles className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-bold tracking-tight text-slate-900">
+              LiteMCP-Router
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight text-white">LiteMCP-Router</h1>
-                <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-cyan-300 ring-1 ring-cyan-500/30">
-                  OPC 双栈语义路由网关
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                上海市青年 OPC 创新创业大赛 · 方向一：AI工具与基础技术 · 实时评委验收工作台
-              </p>
+            <div className="truncate text-[10px] font-medium text-slate-400">
+              OPC 开放平台
+            </div>
+          </div>
+        </div>
+
+        {/* Navigation Sections */}
+        <nav className="space-y-5 px-3 py-4">
+          <div>
+            <div className="mb-1.5 px-2.5 text-[11px] font-medium text-slate-400">API 控制台</div>
+            <div className="space-y-1">
+              {primaryNav.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition ${
+                      active
+                        ? "bg-[#EEF2FF] text-[#4D6BFE]"
+                        : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                    }`}
+                  >
+                    {item.icon}
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] ${
-                sseConnected
-                  ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                  : "bg-slate-800 text-slate-400"
-              }`}
-            >
-              <Radio className={`h-3 w-3 ${sseConnected ? "animate-pulse" : ""}`} />
-              {sseConnected ? "SSE 实时遥测在线" : "重连中…"}
-            </span>
+          <div>
+            <div className="mb-1.5 px-2.5 text-[11px] font-medium text-slate-400">语义路由工作台</div>
+            <div className="space-y-1">
+              {workbenchNav.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition ${
+                      active
+                        ? "bg-[#EEF2FF] text-[#4D6BFE]"
+                        : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                    }`}
+                  >
+                    {item.icon}
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-            {overview && (
-              <span className="hidden rounded-full bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-300 ring-1 ring-slate-700 sm:inline-flex">
-                向量引擎: {overview.gateway.embedModel}
-              </span>
-            )}
+          {/* Admin-only navigation — completely hidden for standard users */}
+          {user.role === "admin" && (
+            <div>
+              <div className="mb-1.5 px-2.5 text-[11px] font-medium text-indigo-400">管理员专区</div>
+              <button
+                onClick={() => {
+                  setActiveTab("admin");
+                  setMobileMenuOpen(false);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition ${
+                  activeTab === "admin"
+                    ? "bg-[#EEF2FF] text-[#4D6BFE]"
+                    : "text-slate-700 hover:bg-indigo-50/70 hover:text-[#4D6BFE]"
+                }`}
+              >
+                <ShieldAlert className="h-4 w-4" />
+                团队监控与管理
+              </button>
+            </div>
+          )}
+        </nav>
+      </div>
 
+      {/* Sidebar Footer: User Profile & Balance */}
+      <div className="border-t border-slate-100 p-3.5">
+        <div className="rounded-xl bg-slate-50 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#4D6BFE] text-xs font-bold uppercase text-white">
+                {user.username.slice(0, 2)}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-xs font-semibold text-slate-900">
+                    {user.displayName}
+                  </span>
+                  {user.role === "admin" && (
+                    <span className="rounded bg-[#EEF2FF] px-1 py-0.5 text-[9px] font-bold text-[#4D6BFE]">
+                      ADMIN
+                    </span>
+                  )}
+                </div>
+                <div className="truncate font-mono text-[11px] text-slate-500">
+                  余额 ¥{user.balanceYuan.toFixed(4)}
+                </div>
+              </div>
+            </div>
             <button
-              onClick={() => setConnectOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-md shadow-cyan-500/20 transition hover:bg-cyan-400"
+              onClick={handleLogout}
+              title="退出登录"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
             >
-              <Plug className="h-3.5 w-3.5" />
-              评委一键接入 /mcp
+              <LogOut className="h-4 w-4" />
             </button>
           </div>
         </div>
-      </header>
+      </div>
+    </div>
+  );
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
-        {/* Compact Hero KPI Ribbon */}
-        {overview && (
-          <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
-            <div className="glass-card rounded-xl px-4 py-3">
-              <div className="text-[11px] text-slate-400">注册 OPC 工具规模</div>
-              <div className="mt-1 font-mono text-xl font-bold text-white">
-                {overview.tokens.totalToolsRegistered}{" "}
-                <span className="text-xs font-normal text-slate-400">
-                  / {overview.servers.total} Servers
-                </span>
-              </div>
-            </div>
-            <div className="glass-card rounded-xl px-4 py-3">
-              <div className="text-[11px] text-slate-400">全量原生 Schema 体积</div>
-              <div className="mt-1 font-mono text-xl font-bold text-rose-300">
-                {overview.tokens.fullCatalogTokens.toLocaleString()}{" "}
-                <span className="text-xs font-normal text-slate-400">Tokens</span>
-              </div>
-            </div>
-            <div className="glass-card rounded-xl px-4 py-3">
-              <div className="text-[11px] text-slate-400">冻结北向元工具前缀</div>
-              <div className="mt-1 font-mono text-xl font-bold text-cyan-300">
-                {overview.tokens.metaToolsTokens}{" "}
-                <span className="text-xs font-normal text-slate-400">Tokens (2 Tools)</span>
-              </div>
-            </div>
-            <div className="glass-card rounded-xl px-4 py-3">
-              <div className="text-[11px] text-slate-400">首轮入向 Schema 节省</div>
-              <div className="mt-1 font-mono text-xl font-bold text-emerald-400">
-                {overview.tokens.inboundCompressionPct}%
-              </div>
-            </div>
-            <div className="glass-card col-span-2 rounded-xl px-4 py-3 lg:col-span-1">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>休眠 / 活跃服务</span>
-                <Activity className="h-3.5 w-3.5 text-indigo-400" />
-              </div>
-              <div className="mt-1 font-mono text-xl font-bold text-indigo-300">
-                {overview.servers.dormantCount} 休眠{" "}
-                <span className="text-xs font-normal text-emerald-400">
-                  · {overview.servers.readyCount} 活跃
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
+  return (
+    <div className="flex min-h-screen bg-[#F7F8FA] text-slate-900">
+      {/* Desktop Fixed Left Sidebar */}
+      <aside className="hidden w-[236px] shrink-0 border-r border-slate-200/80 bg-white lg:block">
+        <div className="sticky top-0 h-screen">{renderSidebarContent()}</div>
+      </aside>
 
-        {/* Navigation Tabs */}
-        <div className="mb-5 flex flex-wrap gap-2 border-b border-slate-800/80 pb-3">
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="w-[250px] border-r border-slate-200 bg-white shadow-xl">
+            <div className="flex justify-end p-2">
               <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium transition ${
-                  active
-                    ? "bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40"
-                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                onClick={() => setMobileMenuOpen(false)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="h-[calc(100%-48px)]">{renderSidebarContent()}</div>
+          </div>
+          <div
+            className="flex-1 bg-slate-900/30 backdrop-blur-sm"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Main Workspace */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Clean Top Header Bar */}
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 py-3 backdrop-blur-md sm:px-8">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+              aria-label="菜单"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="hidden items-center gap-2 text-xs text-slate-500 sm:flex">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] ${
+                  sseConnected
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-slate-100 text-slate-500"
                 }`}
               >
-                {tab.icon}
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+                <Radio className={`h-3 w-3 ${sseConnected ? "animate-pulse" : ""}`} />
+                {sseConnected ? "实时计费流在线" : "连接中"}
+              </span>
+              {overview && (
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-slate-600">
+                  {overview.tokens.totalToolsRegistered} 工具 · {overview.gateway.embedModel}
+                </span>
+              )}
+            </div>
+          </div>
 
-        {/* Active Panel */}
-        {activeTab === "arena" && <ArenaCompare overview={overview} onActivity={() => void fetchAll()} />}
-        {activeTab === "ledger" && (
-          <TokenLedgerPanel tokens={overview?.tokens ?? null} events={events} />
-        )}
-        {activeTab === "router" && <RouteTraceView />}
-        {activeTab === "packs" && <OpcRolePacks data={packs} onRefresh={() => void fetchAll()} />}
-      </main>
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setActiveTab("billing")}
+              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE] sm:inline-flex"
+            >
+              <Wallet className="h-3.5 w-3.5 text-[#4D6BFE]" />
+              ¥{user.balanceYuan.toFixed(4)}
+            </button>
+            <button
+              onClick={() => setConnectOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]"
+            >
+              <Plug className="h-3.5 w-3.5" />
+              MCP Bearer 接入指南
+            </button>
+          </div>
+        </header>
+
+        {/* Page Container */}
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8">
+          {activeTab === "usage" && (
+            <UsagePanel
+              user={user}
+              onNavigate={(t) => setActiveTab(t)}
+              onUserUpdated={(u) => setUser(u)}
+              refreshSignal={refreshSignal}
+            />
+          )}
+          {activeTab === "keys" && (
+            <ApiKeysPanel onKeysChanged={() => setRefreshSignal((s) => s + 1)} />
+          )}
+          {activeTab === "billing" && (
+            <BillingPanel
+              user={user}
+              tokens={overview?.tokens ?? null}
+              events={events}
+              refreshSignal={refreshSignal}
+            />
+          )}
+          {activeTab === "arena" && (
+            <ArenaCompare
+              overview={overview}
+              onActivity={() => {
+                void fetchDashboardData();
+                setRefreshSignal((s) => s + 1);
+              }}
+            />
+          )}
+          {activeTab === "router" && <RouteTraceView />}
+          {activeTab === "packs" && (
+            <OpcRolePacks
+              data={packs}
+              onRefresh={() => {
+                void fetchDashboardData();
+                setRefreshSignal((s) => s + 1);
+              }}
+            />
+          )}
+          {activeTab === "admin" && user.role === "admin" && (
+            <AdminPanel currentAdminId={user.id} refreshSignal={refreshSignal} />
+          )}
+        </main>
+      </div>
 
       <JudgeConnectModal
         open={connectOpen}
         onClose={() => setConnectOpen(false)}
         publicBaseUrl={overview?.gateway.publicBaseUrl ?? "http://localhost:3088"}
-        authRequired={overview?.gateway.authRequired ?? false}
+        onGoToApiKeys={() => setActiveTab("keys")}
       />
     </div>
   );

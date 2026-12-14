@@ -1,0 +1,929 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { getProjectRoot } from "../config/loadConfig.js";
+import { logger } from "../utils/logger.js";
+import {
+  calculateUsageCost,
+  DEFAULT_PRICING_SCHEDULE,
+  type CostCalculationInput,
+  type GatewayPricingSchedule
+} from "./pricing.js";
+
+export type UserRole = "admin" | "user";
+export type UserStatus = "active" | "suspended";
+export type ApiKeyStatus = "active" | "revoked";
+
+export interface UserRecord {
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  passwordHash: string;
+  status: UserStatus;
+  balanceYuan: number;
+  grantedBalanceYuan: number;
+  topupBalanceYuan: number;
+  totalSpentYuan: number;
+  totalRequests: number;
+  totalBilledTokens: number;
+  totalSavedTokens: number;
+  totalSavedYuan: number;
+  createdAt: string;
+  lastLoginAt: string | null;
+  lastActiveAt: string | null;
+}
+
+export type PublicUser = Omit<UserRecord, "passwordHash">;
+
+export interface ApiKeyRecord {
+  id: string;
+  userId: string;
+  name: string;
+  keyPrefix: string;
+  keyHash: string;
+  status: ApiKeyStatus;
+  totalRequests: number;
+  totalTokens: number;
+  totalCostYuan: number;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export type PublicApiKey = Omit<ApiKeyRecord, "keyHash">;
+
+export interface UsageRecord {
+  id: string;
+  timestamp: string;
+  dateKey: string; // YYYY-MM-DD (Asia/Shanghai)
+  monthKey: string; // YYYY-MM (Asia/Shanghai)
+  userId: string;
+  username: string;
+  apiKeyId: string | null;
+  apiKeyName: string;
+  channel: "mcp_http" | "playground" | "api_tool_call";
+  action: "search_tools" | "call_tool" | "playground";
+  toolId: string;
+  serverId: string;
+  inputTokens: number;
+  cacheHitTokens: number;
+  outputTokens: number;
+  rawBaselineTokens: number;
+  savedTokens: number;
+  baseCallFeeYuan: number;
+  tokenFeeYuan: number;
+  costYuan: number;
+  savedYuan: number;
+  latencyMs: number;
+  status: "ok" | "validation_blocked" | "error";
+  note?: string;
+}
+
+export interface BalanceTransaction {
+  id: string;
+  userId: string;
+  type: "signup_bonus" | "admin_topup" | "admin_deduct";
+  amountYuan: number;
+  balanceAfterYuan: number;
+  operator: string;
+  memo: string;
+  createdAt: string;
+}
+
+interface PersistedDatabase {
+  version: number;
+  jwtSecret: string;
+  users: UserRecord[];
+  apiKeys: ApiKeyRecord[];
+  usageLogs: UsageRecord[];
+  transactions: BalanceTransaction[];
+}
+
+export interface DailyUsageBucket {
+  date: string; // YYYY-MM-DD
+  dayLabel: string; // MM-DD
+  costYuan: number;
+  savedYuan: number;
+  inputTokens: number;
+  cacheHitTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  requests: number;
+}
+
+export interface UsageSummaryReport {
+  month: string;
+  apiKeyId: string;
+  totals: {
+    costYuan: number;
+    savedYuan: number;
+    requests: number;
+    searchRequests: number;
+    callRequests: number;
+    inputTokens: number;
+    cacheHitTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    savedTokens: number;
+    cacheHitRatePct: number;
+  };
+  dailySeries: DailyUsageBucket[];
+  byApiKey: Array<{
+    apiKeyId: string;
+    apiKeyName: string;
+    requests: number;
+    totalTokens: number;
+    costYuan: number;
+    savedYuan: number;
+  }>;
+  byTool: Array<{
+    toolId: string;
+    serverId: string;
+    requests: number;
+    totalTokens: number;
+    costYuan: number;
+    avgLatencyMs: number;
+  }>;
+  recentLogs: UsageRecord[];
+}
+
+export type UsageListener = (record: UsageRecord) => void;
+
+function round6(v: number): number {
+  return Number(v.toFixed(6));
+}
+
+function round4(v: number): number {
+  return Number(v.toFixed(4));
+}
+
+/**
+ * Formats a Date into Asia/Shanghai YYYY-MM-DD and YYYY-MM keys cleanly without external deps.
+ */
+function toShanghaiDateParts(date: Date): { dateKey: string; monthKey: string } {
+  const shanghaiMs = date.getTime() + 8 * 60 * 60 * 1000;
+  const d = new Date(shanghaiMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return { dateKey: `${y}-${m}-${day}`, monthKey: `${y}-${m}` };
+}
+
+function getDaysInMonth(monthKey: string): string[] {
+  const [yStr, mStr] = monthKey.split("-");
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return [];
+  }
+  const daysCount = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const list: string[] = [];
+  for (let d = 1; d <= daysCount; d++) {
+    list.push(`${yStr}-${mStr}-${String(d).padStart(2, "0")}`);
+  }
+  return list;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(keyHex, "hex");
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+export function hashApiKey(rawKey: string): string {
+  return crypto.createHash("sha256").update(rawKey, "utf8").digest("hex");
+}
+
+function maskApiKey(rawKey: string): string {
+  if (rawKey.length <= 16) return `${rawKey.slice(0, 6)}...`;
+  return `${rawKey.slice(0, 12)}...${rawKey.slice(-4)}`;
+}
+
+function stripPassword(user: UserRecord): PublicUser {
+  const { passwordHash: _ignored, ...pub } = user;
+  return pub;
+}
+
+function stripKeyHash(key: ApiKeyRecord): PublicApiKey {
+  const { keyHash: _ignored, ...pub } = key;
+  return pub;
+}
+
+export class PlatformStore {
+  private readonly storePath: string;
+  private readonly pricing: GatewayPricingSchedule;
+  private db: PersistedDatabase;
+  private readonly usersById = new Map<string, UserRecord>();
+  private readonly usersByUsername = new Map<string, UserRecord>();
+  private readonly keysById = new Map<string, ApiKeyRecord>();
+  private readonly keysByHash = new Map<string, ApiKeyRecord>();
+  private readonly listeners = new Set<UsageListener>();
+  private readonly maxUsageLogs = 10000;
+
+  constructor(options?: { storePath?: string; pricing?: GatewayPricingSchedule }) {
+    const root = getProjectRoot();
+    this.storePath = options?.storePath
+      ? path.resolve(options.storePath)
+      : path.join(root, "data", "platform-store.json");
+    this.pricing = options?.pricing ?? DEFAULT_PRICING_SCHEDULE;
+    this.db = this.loadOrInitDb();
+    this.rebuildIndexes();
+    this.ensureSeedAdmin();
+  }
+
+  private loadOrInitDb(): PersistedDatabase {
+    if (fs.existsSync(this.storePath)) {
+      try {
+        const raw = fs.readFileSync(this.storePath, "utf-8");
+        const parsed = JSON.parse(raw) as Partial<PersistedDatabase>;
+        return {
+          version: parsed.version ?? 1,
+          jwtSecret: parsed.jwtSecret || crypto.randomBytes(32).toString("hex"),
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
+          usageLogs: Array.isArray(parsed.usageLogs) ? parsed.usageLogs : [],
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions : []
+        };
+      } catch (err) {
+        logger.warn("PlatformStore", "Failed to parse existing store file, initializing fresh store", {
+          storePath: this.storePath,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
+
+    const fresh: PersistedDatabase = {
+      version: 1,
+      jwtSecret: crypto.randomBytes(32).toString("hex"),
+      users: [],
+      apiKeys: [],
+      usageLogs: [],
+      transactions: []
+    };
+    this.persistDb(fresh);
+    return fresh;
+  }
+
+  private rebuildIndexes(): void {
+    this.usersById.clear();
+    this.usersByUsername.clear();
+    this.keysById.clear();
+    this.keysByHash.clear();
+
+    for (const u of this.db.users) {
+      this.usersById.set(u.id, u);
+      this.usersByUsername.set(u.username.toLowerCase(), u);
+    }
+    for (const k of this.db.apiKeys) {
+      this.keysById.set(k.id, k);
+      this.keysByHash.set(k.keyHash, k);
+    }
+  }
+
+  private persistDb(target: PersistedDatabase = this.db): void {
+    try {
+      fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
+      const tmpPath = `${this.storePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), "utf-8");
+      fs.renameSync(tmpPath, this.storePath);
+    } catch (err) {
+      logger.error("PlatformStore", "Failed to persist platform store", {
+        storePath: this.storePath,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+
+  private ensureSeedAdmin(): void {
+    const adminUsername = (process.env.ADMIN_USERNAME?.trim() || "admin").toLowerCase();
+    const adminEmail = (process.env.ADMIN_EMAIL?.trim() || "admin@litemcp.local").toLowerCase();
+    const adminPassword = process.env.ADMIN_PASSWORD?.trim() || "admin123456";
+
+    const existingAdmin = this.db.users.find((u) => u.role === "admin");
+    if (existingAdmin) {
+      // If ADMIN_PASSWORD is explicitly provided in env and differs, keep env as source of truth
+      if (process.env.ADMIN_PASSWORD?.trim() && !verifyPassword(adminPassword, existingAdmin.passwordHash)) {
+        existingAdmin.passwordHash = hashPassword(adminPassword);
+        this.persistDb();
+      }
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const adminUser: UserRecord = {
+      id: `usr_${crypto.randomBytes(6).toString("hex")}`,
+      username: adminUsername,
+      email: adminEmail,
+      displayName: "系统管理员 (Admin)",
+      role: "admin",
+      passwordHash: hashPassword(adminPassword),
+      status: "active",
+      balanceYuan: 999.0,
+      grantedBalanceYuan: 999.0,
+      topupBalanceYuan: 0,
+      totalSpentYuan: 0,
+      totalRequests: 0,
+      totalBilledTokens: 0,
+      totalSavedTokens: 0,
+      totalSavedYuan: 0,
+      createdAt: now,
+      lastLoginAt: null,
+      lastActiveAt: null
+    };
+
+    this.db.users.push(adminUser);
+    this.db.transactions.unshift({
+      id: `txn_${crypto.randomBytes(6).toString("hex")}`,
+      userId: adminUser.id,
+      type: "signup_bonus",
+      amountYuan: 999.0,
+      balanceAfterYuan: 999.0,
+      operator: "system",
+      memo: "管理员初始系统额度",
+      createdAt: now
+    });
+    this.rebuildIndexes();
+    this.persistDb();
+
+    logger.info("PlatformStore", "Seeded default admin account", {
+      username: adminUsername,
+      customPasswordConfigured: Boolean(process.env.ADMIN_PASSWORD?.trim())
+    });
+  }
+
+  getJwtSecret(): string {
+    return process.env.AUTH_JWT_SECRET?.trim() || this.db.jwtSecret;
+  }
+
+  getPricingSchedule(): GatewayPricingSchedule {
+    return this.pricing;
+  }
+
+  onUsage(listener: UsageListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  // =========================================================================
+  // User Management & Authentication
+  // =========================================================================
+
+  registerUser(input: {
+    username: string;
+    password: string;
+    email?: string;
+    displayName?: string;
+  }): PublicUser {
+    const username = input.username.trim().toLowerCase();
+    const email = (input.email?.trim() || `${username}@opc.local`).toLowerCase();
+    const displayName = input.displayName?.trim() || input.username.trim();
+
+    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+      throw new Error("用户名需为 3~32 位字母、数字、下划线或点号");
+    }
+    if (input.password.length < 6) {
+      throw new Error("密码长度不能少于 6 位");
+    }
+    if (this.usersByUsername.has(username)) {
+      throw new Error(`用户名 "${username}" 已被注册`);
+    }
+    if (this.db.users.some((u) => u.email.toLowerCase() === email)) {
+      throw new Error(`邮箱 "${email}" 已被注册`);
+    }
+
+    const now = new Date().toISOString();
+    const bonus = this.pricing.signupTrialCreditYuan;
+    const user: UserRecord = {
+      id: `usr_${crypto.randomBytes(6).toString("hex")}`,
+      username,
+      email,
+      displayName,
+      role: "user", // Strictly force standard user role on self-registration
+      passwordHash: hashPassword(input.password),
+      status: "active",
+      balanceYuan: bonus,
+      grantedBalanceYuan: bonus,
+      topupBalanceYuan: 0,
+      totalSpentYuan: 0,
+      totalRequests: 0,
+      totalBilledTokens: 0,
+      totalSavedTokens: 0,
+      totalSavedYuan: 0,
+      createdAt: now,
+      lastLoginAt: now,
+      lastActiveAt: now
+    };
+
+    this.db.users.push(user);
+    this.db.transactions.unshift({
+      id: `txn_${crypto.randomBytes(6).toString("hex")}`,
+      userId: user.id,
+      type: "signup_bonus",
+      amountYuan: bonus,
+      balanceAfterYuan: bonus,
+      operator: "system",
+      memo: "新注册用户赠送测试体验金",
+      createdAt: now
+    });
+    this.rebuildIndexes();
+    this.persistDb();
+    return stripPassword(user);
+  }
+
+  authenticateUser(account: string, password: string): PublicUser | null {
+    const norm = account.trim().toLowerCase();
+    const user =
+      this.usersByUsername.get(norm) ??
+      this.db.users.find((u) => u.email.toLowerCase() === norm);
+    if (!user) return null;
+    if (!verifyPassword(password, user.passwordHash)) return null;
+    if (user.status !== "active") {
+      throw new Error("账号已被管理员停用，请联系管理员");
+    }
+    user.lastLoginAt = new Date().toISOString();
+    this.persistDb();
+    return stripPassword(user);
+  }
+
+  changePassword(userId: string, oldPassword: string, newPassword: string): void {
+    const user = this.usersById.get(userId);
+    if (!user) throw new Error("用户不存在");
+    if (!verifyPassword(oldPassword, user.passwordHash)) {
+      throw new Error("原密码不正确");
+    }
+    if (newPassword.length < 6) {
+      throw new Error("新密码长度不能少于 6 位");
+    }
+    user.passwordHash = hashPassword(newPassword);
+    this.persistDb();
+  }
+
+  getUserById(userId: string): PublicUser | null {
+    const u = this.usersById.get(userId);
+    return u ? stripPassword(u) : null;
+  }
+
+  listAllUsers(): Array<PublicUser & { activeKeyCount: number; totalKeyCount: number }> {
+    return this.db.users
+      .map((u) => {
+        const userKeys = this.db.apiKeys.filter((k) => k.userId === u.id);
+        return {
+          ...stripPassword(u),
+          activeKeyCount: userKeys.filter((k) => k.status === "active").length,
+          totalKeyCount: userKeys.length
+        };
+      })
+      .sort((a, b) => b.totalRequests - a.totalRequests || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  adminAdjustBalance(params: {
+    userId: string;
+    deltaYuan: number;
+    operator: string;
+    memo?: string;
+  }): PublicUser {
+    const user = this.usersById.get(params.userId);
+    if (!user) throw new Error("目标用户不存在");
+    if (!Number.isFinite(params.deltaYuan) || params.deltaYuan === 0) {
+      throw new Error("调整金额必须为非零数字");
+    }
+
+    const nextBalance = round6(Math.max(0, user.balanceYuan + params.deltaYuan));
+    user.balanceYuan = nextBalance;
+    if (params.deltaYuan > 0) {
+      user.topupBalanceYuan = round6(user.topupBalanceYuan + params.deltaYuan);
+    }
+
+    this.db.transactions.unshift({
+      id: `txn_${crypto.randomBytes(6).toString("hex")}`,
+      userId: user.id,
+      type: params.deltaYuan > 0 ? "admin_topup" : "admin_deduct",
+      amountYuan: round4(params.deltaYuan),
+      balanceAfterYuan: round4(nextBalance),
+      operator: params.operator,
+      memo: params.memo?.trim() || (params.deltaYuan > 0 ? "管理员人工充值额度" : "管理员扣减额度"),
+      createdAt: new Date().toISOString()
+    });
+    this.persistDb();
+    return stripPassword(user);
+  }
+
+  adminSetUserStatus(userId: string, status: UserStatus, actingAdminId: string): PublicUser {
+    const user = this.usersById.get(userId);
+    if (!user) throw new Error("目标用户不存在");
+    if (user.id === actingAdminId) {
+      throw new Error("不能停用当前登录的管理员账号");
+    }
+    user.status = status;
+    this.persistDb();
+    return stripPassword(user);
+  }
+
+  // =========================================================================
+  // API Key Management (Bearer Token Auth for /mcp)
+  // =========================================================================
+
+  createApiKey(userId: string, name: string): { apiKey: PublicApiKey; secretKey: string } {
+    const user = this.usersById.get(userId);
+    if (!user) throw new Error("用户不存在");
+    const cleanName = name.trim();
+    if (!cleanName || cleanName.length > 64) {
+      throw new Error("API Key 名称需在 1~64 字符之间");
+    }
+    const activeCount = this.db.apiKeys.filter((k) => k.userId === userId && k.status === "active").length;
+    if (activeCount >= 20) {
+      throw new Error("单账户最多同时激活 20 个 API Key");
+    }
+
+    const rawSecret = `sk-lmcp-${crypto.randomBytes(24).toString("hex")}`;
+    const keyHash = hashApiKey(rawSecret);
+    const record: ApiKeyRecord = {
+      id: `key_${crypto.randomBytes(6).toString("hex")}`,
+      userId,
+      name: cleanName,
+      keyPrefix: maskApiKey(rawSecret),
+      keyHash,
+      status: "active",
+      totalRequests: 0,
+      totalTokens: 0,
+      totalCostYuan: 0,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+      revokedAt: null
+    };
+
+    this.db.apiKeys.unshift(record);
+    this.keysById.set(record.id, record);
+    this.keysByHash.set(record.keyHash, record);
+    this.persistDb();
+
+    return { apiKey: stripKeyHash(record), secretKey: rawSecret };
+  }
+
+  listApiKeysForUser(userId: string): PublicApiKey[] {
+    return this.db.apiKeys.filter((k) => k.userId === userId).map(stripKeyHash);
+  }
+
+  listAllApiKeys(): Array<PublicApiKey & { username: string; userRole: UserRole }> {
+    return this.db.apiKeys.map((k) => {
+      const owner = this.usersById.get(k.userId);
+      return {
+        ...stripKeyHash(k),
+        username: owner?.username ?? "unknown",
+        userRole: owner?.role ?? "user"
+      };
+    });
+  }
+
+  revokeApiKey(keyId: string, requesterUserId: string, isAdmin: boolean): PublicApiKey {
+    const key = this.keysById.get(keyId);
+    if (!key) throw new Error("API Key 不存在");
+    if (!isAdmin && key.userId !== requesterUserId) {
+      throw new Error("无权操作其他用户的 API Key");
+    }
+    if (key.status !== "revoked") {
+      key.status = "revoked";
+      key.revokedAt = new Date().toISOString();
+      this.persistDb();
+    }
+    return stripKeyHash(key);
+  }
+
+  /**
+   * Validates an incoming Bearer API key (`sk-lmcp-...`) for `/mcp`.
+   */
+  verifyBearerApiKey(rawBearer: string):
+    | { ok: true; user: PublicUser; apiKey: PublicApiKey }
+    | { ok: false; httpStatus: 401 | 402 | 403; reason: string } {
+    if (!rawBearer) {
+      return { ok: false, httpStatus: 401, reason: "Missing Authorization: Bearer <API_KEY> header" };
+    }
+    const keyHash = hashApiKey(rawBearer);
+    const keyRecord = this.keysByHash.get(keyHash);
+    if (!keyRecord) {
+      return { ok: false, httpStatus: 401, reason: "Invalid API key" };
+    }
+    if (keyRecord.status !== "active") {
+      return { ok: false, httpStatus: 401, reason: "API key has been revoked" };
+    }
+    const user = this.usersById.get(keyRecord.userId);
+    if (!user) {
+      return { ok: false, httpStatus: 401, reason: "API key owner account not found" };
+    }
+    if (user.status !== "active") {
+      return { ok: false, httpStatus: 403, reason: "Account is suspended by administrator" };
+    }
+    if (user.balanceYuan <= 0) {
+      return {
+        ok: false,
+        httpStatus: 402,
+        reason: "Insufficient account balance (¥0.00). Contact administrator to top up quota."
+      };
+    }
+    return {
+      ok: true,
+      user: stripPassword(user),
+      apiKey: stripKeyHash(keyRecord)
+    };
+  }
+
+  // =========================================================================
+  // Metered Billing & Usage Analytics (Isolated per User + Global Admin)
+  // =========================================================================
+
+  recordMeteredUsage(params: {
+    userId: string;
+    apiKeyId?: string | null;
+    apiKeyName?: string;
+    channel: "mcp_http" | "playground" | "api_tool_call";
+    action: "search_tools" | "call_tool" | "playground";
+    toolId: string;
+    serverId: string;
+    inputTokens: number;
+    cacheHitTokens: number;
+    outputTokens: number;
+    rawBaselineInputTokens: number;
+    rawBaselineOutputTokens: number;
+    latencyMs: number;
+    status: "ok" | "validation_blocked" | "error";
+    note?: string;
+  }): UsageRecord | null {
+    const user = this.usersById.get(params.userId);
+    if (!user) return null;
+
+    const costInput: CostCalculationInput = {
+      action: params.action,
+      inputTokens: params.inputTokens,
+      cacheHitTokens: params.cacheHitTokens,
+      outputTokens: params.outputTokens,
+      rawBaselineInputTokens: params.rawBaselineInputTokens,
+      rawBaselineOutputTokens: params.rawBaselineOutputTokens,
+      validationBlocked: params.status === "validation_blocked"
+    };
+    const cost = calculateUsageCost(costInput, this.pricing);
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const { dateKey, monthKey } = toShanghaiDateParts(nowDate);
+    const totalTokens = Math.max(0, params.inputTokens) + Math.max(0, params.outputTokens);
+
+    const record: UsageRecord = {
+      id: `usg_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
+      timestamp: nowIso,
+      dateKey,
+      monthKey,
+      userId: user.id,
+      username: user.username,
+      apiKeyId: params.apiKeyId ?? null,
+      apiKeyName:
+        params.apiKeyName ||
+        (params.apiKeyId ? this.keysById.get(params.apiKeyId)?.name ?? "API Key" : "Web 控制台实测"),
+      channel: params.channel,
+      action: params.action,
+      toolId: params.toolId,
+      serverId: params.serverId,
+      inputTokens: Math.max(0, params.inputTokens),
+      cacheHitTokens: Math.max(0, params.cacheHitTokens),
+      outputTokens: Math.max(0, params.outputTokens),
+      rawBaselineTokens: Math.max(0, params.rawBaselineInputTokens) + Math.max(0, params.rawBaselineOutputTokens),
+      savedTokens: cost.savedTokens,
+      baseCallFeeYuan: cost.baseCallFeeYuan,
+      tokenFeeYuan: cost.tokenFeeYuan,
+      costYuan: cost.costYuan,
+      savedYuan: cost.savedYuan,
+      latencyMs: Number(params.latencyMs.toFixed(2)),
+      status: params.status,
+      note: params.note
+    };
+
+    // Deduct user balance and update lifetime aggregates
+    user.balanceYuan = round6(Math.max(0, user.balanceYuan - cost.costYuan));
+    user.totalSpentYuan = round6(user.totalSpentYuan + cost.costYuan);
+    user.totalRequests += 1;
+    user.totalBilledTokens += totalTokens;
+    user.totalSavedTokens += cost.savedTokens;
+    user.totalSavedYuan = round6(user.totalSavedYuan + cost.savedYuan);
+    user.lastActiveAt = nowIso;
+
+    // Update API key aggregates if triggered via Bearer API key
+    if (params.apiKeyId) {
+      const key = this.keysById.get(params.apiKeyId);
+      if (key) {
+        key.totalRequests += 1;
+        key.totalTokens += totalTokens;
+        key.totalCostYuan = round6(key.totalCostYuan + cost.costYuan);
+        key.lastUsedAt = nowIso;
+      }
+    }
+
+    this.db.usageLogs.unshift(record);
+    if (this.db.usageLogs.length > this.maxUsageLogs) {
+      this.db.usageLogs.length = this.maxUsageLogs;
+    }
+
+    this.persistDb();
+
+    for (const listener of this.listeners) {
+      try {
+        listener(record);
+      } catch {
+        // ignore listener failure
+      }
+    }
+    return record;
+  }
+
+  getTransactionsForUser(userId: string, limit = 50): BalanceTransaction[] {
+    return this.db.transactions.filter((t) => t.userId === userId).slice(0, limit);
+  }
+
+  getUsageSummary(options: {
+    userId?: string; // Omit only for admin global view
+    month?: string; // YYYY-MM
+    apiKeyId?: string; // "all" or specific keyId
+  }): UsageSummaryReport {
+    const defaultMonth = toShanghaiDateParts(new Date()).monthKey;
+    const month = options.month && /^\d{4}-\d{2}$/.test(options.month) ? options.month : defaultMonth;
+    const apiKeyFilter = options.apiKeyId && options.apiKeyId !== "all" ? options.apiKeyId : "all";
+
+    const matched = this.db.usageLogs.filter((r) => {
+      if (options.userId && r.userId !== options.userId) return false;
+      if (r.monthKey !== month) return false;
+      if (apiKeyFilter !== "all") {
+        if (apiKeyFilter === "__web__") {
+          if (r.apiKeyId !== null) return false;
+        } else if (r.apiKeyId !== apiKeyFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const days = getDaysInMonth(month);
+    const dayMap = new Map<string, DailyUsageBucket>();
+    for (const dateKey of days) {
+      dayMap.set(dateKey, {
+        date: dateKey,
+        dayLabel: dateKey.slice(5),
+        costYuan: 0,
+        savedYuan: 0,
+        inputTokens: 0,
+        cacheHitTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        requests: 0
+      });
+    }
+
+    const byKeyMap = new Map<
+      string,
+      { apiKeyId: string; apiKeyName: string; requests: number; totalTokens: number; costYuan: number; savedYuan: number }
+    >();
+    const byToolMap = new Map<
+      string,
+      { toolId: string; serverId: string; requests: number; totalTokens: number; costYuan: number; totalLatencyMs: number }
+    >();
+
+    let costYuan = 0;
+    let savedYuan = 0;
+    let searchRequests = 0;
+    let callRequests = 0;
+    let inputTokens = 0;
+    let cacheHitTokens = 0;
+    let outputTokens = 0;
+    let savedTokens = 0;
+
+    for (const r of matched) {
+      const tok = r.inputTokens + r.outputTokens;
+      costYuan += r.costYuan;
+      savedYuan += r.savedYuan;
+      if (r.action === "search_tools") searchRequests += 1;
+      else callRequests += 1;
+      inputTokens += r.inputTokens;
+      cacheHitTokens += r.cacheHitTokens;
+      outputTokens += r.outputTokens;
+      savedTokens += r.savedTokens;
+
+      const bucket = dayMap.get(r.dateKey);
+      if (bucket) {
+        bucket.costYuan = round6(bucket.costYuan + r.costYuan);
+        bucket.savedYuan = round6(bucket.savedYuan + r.savedYuan);
+        bucket.inputTokens += r.inputTokens;
+        bucket.cacheHitTokens += r.cacheHitTokens;
+        bucket.outputTokens += r.outputTokens;
+        bucket.totalTokens += tok;
+        bucket.requests += 1;
+      }
+
+      const kId = r.apiKeyId ?? "__web__";
+      const kEntry = byKeyMap.get(kId) ?? {
+        apiKeyId: kId,
+        apiKeyName: r.apiKeyName,
+        requests: 0,
+        totalTokens: 0,
+        costYuan: 0,
+        savedYuan: 0
+      };
+      kEntry.requests += 1;
+      kEntry.totalTokens += tok;
+      kEntry.costYuan = round6(kEntry.costYuan + r.costYuan);
+      kEntry.savedYuan = round6(kEntry.savedYuan + r.savedYuan);
+      byKeyMap.set(kId, kEntry);
+
+      const tEntry = byToolMap.get(r.toolId) ?? {
+        toolId: r.toolId,
+        serverId: r.serverId,
+        requests: 0,
+        totalTokens: 0,
+        costYuan: 0,
+        totalLatencyMs: 0
+      };
+      tEntry.requests += 1;
+      tEntry.totalTokens += tok;
+      tEntry.costYuan = round6(tEntry.costYuan + r.costYuan);
+      tEntry.totalLatencyMs += r.latencyMs;
+      byToolMap.set(r.toolId, tEntry);
+    }
+
+    return {
+      month,
+      apiKeyId: apiKeyFilter,
+      totals: {
+        costYuan: round6(costYuan),
+        savedYuan: round6(savedYuan),
+        requests: matched.length,
+        searchRequests,
+        callRequests,
+        inputTokens,
+        cacheHitTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        savedTokens,
+        cacheHitRatePct: inputTokens > 0 ? Number(((cacheHitTokens / inputTokens) * 100).toFixed(1)) : 0
+      },
+      dailySeries: Array.from(dayMap.values()),
+      byApiKey: Array.from(byKeyMap.values()).sort((a, b) => b.costYuan - a.costYuan || b.requests - a.requests),
+      byTool: Array.from(byToolMap.values())
+        .map((t) => ({
+          toolId: t.toolId,
+          serverId: t.serverId,
+          requests: t.requests,
+          totalTokens: t.totalTokens,
+          costYuan: t.costYuan,
+          avgLatencyMs: t.requests > 0 ? Number((t.totalLatencyMs / t.requests).toFixed(1)) : 0
+        }))
+        .sort((a, b) => b.requests - a.requests)
+        .slice(0, 30),
+      recentLogs: matched.slice(0, 50)
+    };
+  }
+
+  getAdminLogs(filters?: { userId?: string; toolId?: string; limit?: number }): UsageRecord[] {
+    const limit = Math.max(1, Math.min(200, filters?.limit ?? 80));
+    return this.db.usageLogs
+      .filter((r) => {
+        if (filters?.userId && r.userId !== filters.userId) return false;
+        if (filters?.toolId && !r.toolId.toLowerCase().includes(filters.toolId.toLowerCase())) return false;
+        return true;
+      })
+      .slice(0, limit);
+  }
+
+  getAdminOverview(month?: string) {
+    const summary = this.getUsageSummary({ month });
+    const users = this.listAllUsers();
+    const activeKeys = this.db.apiKeys.filter((k) => k.status === "active").length;
+    const totalBalanceYuan = round4(users.reduce((acc, u) => acc + u.balanceYuan, 0));
+    const totalLifetimeSpentYuan = round4(users.reduce((acc, u) => acc + u.totalSpentYuan, 0));
+    const totalLifetimeRequests = users.reduce((acc, u) => acc + u.totalRequests, 0);
+    const totalLifetimeSavedTokens = users.reduce((acc, u) => acc + u.totalSavedTokens, 0);
+
+    return {
+      month: summary.month,
+      teamStats: {
+        totalUsers: users.length,
+        standardUsers: users.filter((u) => u.role === "user").length,
+        activeUsers: users.filter((u) => u.status === "active").length,
+        activeApiKeys: activeKeys,
+        totalApiKeys: this.db.apiKeys.length,
+        totalBalanceYuan,
+        totalLifetimeSpentYuan,
+        totalLifetimeRequests,
+        totalLifetimeSavedTokens
+      },
+      monthlySummary: summary
+    };
+  }
+}

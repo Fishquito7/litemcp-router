@@ -3,7 +3,7 @@ module.exports = {
     {
       name: "litemcp-router",
       script: "dist/cli.js",
-      args: "--http --port 3088 --mode proxy",
+      args: "--http --port 3088",
       cwd: __dirname + "/..",
       instances: 1, // Keep single instance so stateful MCP sessions & process pool stay unified
       exec_mode: "fork",
@@ -15,10 +15,11 @@ module.exports = {
         NODE_ENV: "production",
         PORT: 3088,
         HOST: "127.0.0.1",
-        MCP_DEFAULT_MODE: "proxy",
         HF_ENDPOINT: "https://hf-mirror.com",
         PUBLIC_BASE_URL: "https://mcp.your-opc-domain.cn",
-        DEMO_API_KEY: "opc2026"
+        ADMIN_USERNAME: "admin",
+        ADMIN_PASSWORD: "CHANGE_ME_STRONG_PASSWORD",
+        INVITE_CODE: ""
       }
     }
   ]

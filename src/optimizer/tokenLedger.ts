@@ -140,9 +140,9 @@ export class TokenLedger {
       this.events.length = 200;
     }
 
-    if (event.action === "search_tools" || event.action === "mount_tools") {
+    if (event.action === "search_tools") {
       this.totalSearches += 1;
-    } else if (event.action === "call_tool" || event.action === "native_call" || event.action === "playground") {
+    } else if (event.action === "call_tool" || event.action === "playground") {
       this.totalCalls += 1;
     }
 

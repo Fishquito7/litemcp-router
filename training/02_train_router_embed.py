@@ -59,13 +59,14 @@ def main() -> None:
     loss = MultipleNegativesRankingLoss(model=model, scale=20.0)
 
     total_steps = math.ceil(len(train_dataset) / args.batch_size) * args.epochs
+    warmup_steps = max(1, int(total_steps * args.warmup_ratio))
     training_args = SentenceTransformerTrainingArguments(
         output_dir=str(args.output_dir),
         num_train_epochs=args.epochs,
         per_device_train_batch_size=args.batch_size,
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
-        warmup_ratio=args.warmup_ratio,
+        warmup_steps=warmup_steps,
         weight_decay=0.01,
         bf16=use_bf16,
         fp16=use_fp16,

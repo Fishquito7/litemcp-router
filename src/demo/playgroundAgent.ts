@@ -1,5 +1,5 @@
 import { countTokens } from "../optimizer/tokenLedger.js";
-import type { GatewayRuntime } from "../server/mcpGateway.js";
+import type { GatewayRuntime, RequestAuthContext } from "../server/mcpGateway.js";
 import type { OpcDomain, RouteTraceResult } from "../types.js";
 
 export interface PlaygroundChatRequest {
@@ -9,6 +9,7 @@ export interface PlaygroundChatRequest {
   domain?: OpcDomain;
   lastToolId?: string;
   selectExpr?: string;
+  authContext?: RequestAuthContext;
 }
 
 export interface PlaygroundChatResponse {
@@ -217,6 +218,29 @@ export class PlaygroundAgent {
       enablePrewarm: true
     });
 
+    // Record metered routing usage for the logged-in user
+    if (req.authContext) {
+      const qTok = countTokens(req.message);
+      const metaTok = this.runtime.ledger.getMetaToolsTokens();
+      this.runtime.store.recordMeteredUsage({
+        userId: req.authContext.userId,
+        apiKeyId: null,
+        apiKeyName: "Web 在线实测台",
+        channel: "playground",
+        action: "search_tools",
+        toolId: "search_tools",
+        serverId: "litemcp-router",
+        inputTokens: metaTok + qTok,
+        cacheHitTokens: turn > 1 ? metaTok : 0,
+        outputTokens: routeTrace.renderedTokens,
+        rawBaselineInputTokens: this.runtime.ledger.getFullCatalogTokens() + qTok,
+        rawBaselineOutputTokens: 0,
+        latencyMs: routeTrace.latencyMs,
+        status: "ok",
+        note: `Playground Turn-${turn} route (${routeTrace.candidates.length} tools)`
+      });
+    }
+
     // 2. Execute top-1 matched tool via real Gateway pipeline (Ajv + ProcessPool + PayloadPruner)
     let executedTool: PlaygroundChatResponse["executedTool"] = null;
     if (routeTrace.candidates.length > 0) {
@@ -235,7 +259,9 @@ export class PlaygroundAgent {
           toolId: def.toolId,
           args: sampleArgs,
           select: req.selectExpr,
-          actionType: "playground"
+          actionType: "playground",
+          authContext: req.authContext,
+          channel: "playground"
         });
         const outboundSavingsPct =
           exec.rawTokens > 0

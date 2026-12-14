@@ -3,14 +3,15 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema
 } from "@modelcontextprotocol/sdk/types.js";
+import { PlatformStore } from "../billing/platformStore.js";
 import { ArgValidator } from "../optimizer/argValidator.js";
 import { PayloadPruner } from "../optimizer/payloadPruner.js";
 import { SchemaDistiller } from "../optimizer/schemaDistiller.js";
 import {
   countJsonTokens,
+  countTokens,
   sortKeysDeep,
-  TokenLedger,
-  toNativeMcpToolSchema
+  TokenLedger
 } from "../optimizer/tokenLedger.js";
 import { SouthboundProcessPool } from "../pool/processPool.js";
 import type { EmbedderInitOptions } from "../router/embedder.js";
@@ -19,7 +20,7 @@ import type { GatewayMode, OpcDomain, RouterConfig } from "../types.js";
 import { logger } from "../utils/logger.js";
 
 /**
- * Frozen meta-tools for `proxy` mode (strictly < 300 tokens, deterministic key order).
+ * Frozen meta-tools for Prefix-Frozen Soft Exposure (strictly < 300 tokens, deterministic key order).
  * NEVER mutated across turns -> 100% Prefix KV-Cache hit guarantee.
  */
 export const PROXY_META_TOOLS = sortKeysDeep([
@@ -79,68 +80,25 @@ export const PROXY_META_TOOLS = sortKeysDeep([
   }
 ]);
 
-/**
- * Meta-tools for `mount` mode (dynamic hard-mount via notifications/tools/list_changed).
- */
-export const MOUNT_META_TOOLS = sortKeysDeep([
-  {
-    name: "mount_tools",
-    description:
-      "Search and dynamically mount native MCP tools into this session's tools/list (emits notifications/tools/list_changed).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        queries: {
-          type: "array",
-          items: { type: "string" },
-          description: "Intent queries to match and mount tools"
-        },
-        role_pack: {
-          type: "string",
-          enum: ["dev", "manufacturing", "agriculture", "tourism", "aigc", "ecommerce"],
-          description: "Optional OPC role pack ID to mount preset tools"
-        },
-        top_k: {
-          type: "integer",
-          minimum: 1,
-          maximum: 8,
-          description: "Max tools to mount (default 4)"
-        }
-      }
-    }
-  },
-  {
-    name: "unmount_tools",
-    description:
-      "Remove previously mounted tools from this session's tools/list (emits notifications/tools/list_changed).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        tool_ids: {
-          type: "array",
-          items: { type: "string" },
-          description: "Specific tool_ids to unmount"
-        },
-        clear_all: {
-          type: "boolean",
-          description: "Set true to clear all mounted business tools"
-        }
-      }
-    }
-  }
-]);
+export interface RequestAuthContext {
+  userId: string;
+  username: string;
+  apiKeyId: string | null;
+  apiKeyName: string;
+}
 
 export interface McpSessionState {
   sessionId: string;
   mode: GatewayMode;
+  authContext?: RequestAuthContext;
   lastToolId?: string;
-  mountedToolIds: Set<string>;
   turnCount: number;
   createdAt: string;
 }
 
 export class GatewayRuntime {
   readonly config: RouterConfig;
+  readonly store: PlatformStore;
   readonly pool: SouthboundProcessPool;
   readonly distiller: SchemaDistiller;
   readonly validator: ArgValidator;
@@ -150,8 +108,9 @@ export class GatewayRuntime {
   private readonly sessions = new Map<string, McpSessionState>();
   private initialized = false;
 
-  constructor(config: RouterConfig) {
+  constructor(config: RouterConfig, options?: { storePath?: string; store?: PlatformStore }) {
     this.config = config;
+    this.store = options?.store ?? new PlatformStore({ storePath: options?.storePath });
     this.pool = new SouthboundProcessPool(config);
     this.distiller = new SchemaDistiller();
     this.validator = new ArgValidator(this.distiller);
@@ -171,6 +130,7 @@ export class GatewayRuntime {
 
   async init(options?: EmbedderInitOptions): Promise<void> {
     if (this.initialized) return;
+    await this.pool.introspectUncachedRealServers();
     const allTools = this.pool.getAllTools();
     this.ledger.initializeBaseline(
       allTools,
@@ -196,6 +156,17 @@ export class GatewayRuntime {
     this.sessions.delete(sessionId);
   }
 
+  private assertBillingEligible(authContext?: RequestAuthContext): string | null {
+    if (!authContext) return null;
+    const user = this.store.getUserById(authContext.userId);
+    if (!user) return "Account not found.";
+    if (user.status !== "active") return "Account has been suspended by administrator.";
+    if (user.balanceYuan <= 0) {
+      return "Insufficient account balance (¥0.00). Please contact administrator to top up.";
+    }
+    return null;
+  }
+
   /**
    * Direct programmatic tool invocation shared by MCP sessions and REST/Playground endpoints.
    */
@@ -206,13 +177,17 @@ export class GatewayRuntime {
     args?: Record<string, unknown>;
     select?: string;
     cursor?: string;
-    actionType?: "call_tool" | "native_call" | "playground";
+    actionType?: "call_tool" | "playground";
+    authContext?: RequestAuthContext;
+    channel?: "mcp_http" | "playground" | "api_tool_call";
   }): Promise<{
     isError?: boolean;
     text: string;
     rawTokens: number;
     prunedTokens: number;
     savingsRatio: number;
+    costYuan: number;
+    savedYuan: number;
     validationRejected?: boolean;
     truncated?: boolean;
     cursor?: string;
@@ -220,9 +195,25 @@ export class GatewayRuntime {
     latencyMs: number;
   }> {
     const t0 = performance.now();
-    const { sessionId, mode, toolId, select, cursor } = params;
+    const { sessionId, mode, toolId, select, cursor, authContext } = params;
     const args = params.args ?? {};
     const actionType = params.actionType ?? "call_tool";
+    const channel = params.channel ?? (actionType === "playground" ? "playground" : "api_tool_call");
+
+    // 0. Check account balance & active status before metered execution
+    const blockReason = this.assertBillingEligible(authContext);
+    if (blockReason) {
+      return {
+        isError: true,
+        text: JSON.stringify({ ok: false, error: blockReason }),
+        rawTokens: 0,
+        prunedTokens: 0,
+        savingsRatio: 0,
+        costYuan: 0,
+        savedYuan: 0,
+        latencyMs: Number((performance.now() - t0).toFixed(2))
+      };
+    }
 
     // 1. Pagination retrieval path (`__page__` or cursor-only request)
     if (toolId === "__page__" || (!toolId && cursor)) {
@@ -233,15 +224,42 @@ export class GatewayRuntime {
           rawTokens: 16,
           prunedTokens: 16,
           savingsRatio: 0,
+          costYuan: 0,
+          savedYuan: 0,
           latencyMs: Number((performance.now() - t0).toFixed(2))
         };
       }
       const requestedPage = typeof args.page === "number" ? args.page : 2;
       const pageRes = this.pruner.fetchPage(cursor, requestedPage);
       const latencyMs = Number((performance.now() - t0).toFixed(2));
+      const argTokens = countJsonTokens(args);
+
+      const metered = authContext
+        ? this.store.recordMeteredUsage({
+            userId: authContext.userId,
+            apiKeyId: authContext.apiKeyId,
+            apiKeyName: authContext.apiKeyName,
+            channel,
+            action: "call_tool",
+            toolId: "__page__",
+            serverId: "litemcp-paginator",
+            inputTokens: argTokens,
+            cacheHitTokens: 0,
+            outputTokens: pageRes.prunedTokens,
+            rawBaselineInputTokens: argTokens,
+            rawBaselineOutputTokens: pageRes.rawTokens,
+            latencyMs,
+            status: "ok",
+            note: `Fetched page ${pageRes.page ?? requestedPage} via cursor ${cursor}`
+          })
+        : null;
 
       this.ledger.recordEvent({
         sessionId,
+        userId: authContext?.userId,
+        username: authContext?.username,
+        apiKeyId: authContext?.apiKeyId,
+        apiKeyName: authContext?.apiKeyName,
         mode,
         action: actionType,
         toolId: "__page__",
@@ -249,6 +267,8 @@ export class GatewayRuntime {
         actualInputSchemaTokens: 0,
         rawOutputTokens: pageRes.rawTokens,
         prunedOutputTokens: pageRes.prunedTokens,
+        costYuan: metered?.costYuan ?? 0,
+        savedYuan: metered?.savedYuan ?? 0,
         latencyMs,
         cacheHit: true,
         note: `Fetched page ${pageRes.page ?? requestedPage} via cursor ${cursor}`
@@ -259,6 +279,8 @@ export class GatewayRuntime {
         rawTokens: pageRes.rawTokens,
         prunedTokens: pageRes.prunedTokens,
         savingsRatio: pageRes.savingsRatio,
+        costYuan: metered?.costYuan ?? 0,
+        savedYuan: metered?.savedYuan ?? 0,
         truncated: pageRes.truncated,
         cursor: pageRes.cursor,
         jmespathApplied: false,
@@ -276,6 +298,8 @@ export class GatewayRuntime {
         rawTokens: 20,
         prunedTokens: 20,
         savingsRatio: 0,
+        costYuan: 0,
+        savedYuan: 0,
         latencyMs: Number((performance.now() - t0).toFixed(2))
       };
     }
@@ -285,8 +309,33 @@ export class GatewayRuntime {
     if (!validation.valid) {
       const latencyMs = Number((performance.now() - t0).toFixed(2));
       const hint = validation.compactHint ?? `Invalid arguments for ${toolId}`;
+
+      if (authContext) {
+        this.store.recordMeteredUsage({
+          userId: authContext.userId,
+          apiKeyId: authContext.apiKeyId,
+          apiKeyName: authContext.apiKeyName,
+          channel,
+          action: "call_tool",
+          toolId,
+          serverId: tool.serverId,
+          inputTokens: 0,
+          cacheHitTokens: 0,
+          outputTokens: 0,
+          rawBaselineInputTokens: 0,
+          rawBaselineOutputTokens: 0,
+          latencyMs,
+          status: "validation_blocked",
+          note: `Ajv intercepted invalid args (¥0.00 free protection)`
+        });
+      }
+
       this.ledger.recordEvent({
         sessionId,
+        userId: authContext?.userId,
+        username: authContext?.username,
+        apiKeyId: authContext?.apiKeyId,
+        apiKeyName: authContext?.apiKeyName,
         mode,
         action: actionType,
         toolId,
@@ -294,6 +343,8 @@ export class GatewayRuntime {
         actualInputSchemaTokens: 0,
         rawOutputTokens: 0,
         prunedOutputTokens: 0,
+        costYuan: 0,
+        savedYuan: 0,
         latencyMs,
         cacheHit: true,
         validationRejected: true,
@@ -305,6 +356,8 @@ export class GatewayRuntime {
         rawTokens: 0,
         prunedTokens: 0,
         savingsRatio: 0,
+        costYuan: 0,
+        savedYuan: 0,
         validationRejected: true,
         latencyMs
       };
@@ -324,9 +377,39 @@ export class GatewayRuntime {
     // 6. Outbound JMESPath projection + smart pagination pruning
     const pruned = this.pruner.prune(toolId, rawResult, { select });
     const latencyMs = Number((performance.now() - t0).toFixed(2));
+    const argTokens = countJsonTokens(args) + (select ? countTokens(select) : 0);
+    const note = pruned.jmespathApplied
+      ? `JMESPath select applied (${pruned.rawTokens} -> ${pruned.prunedTokens} tok)`
+      : pruned.truncated
+        ? `Auto-paginated (${pruned.rawTokens} -> ${pruned.prunedTokens} tok, cursor=${pruned.cursor})`
+        : `Executed on ${tool.serverId}`;
+
+    const metered = authContext
+      ? this.store.recordMeteredUsage({
+          userId: authContext.userId,
+          apiKeyId: authContext.apiKeyId,
+          apiKeyName: authContext.apiKeyName,
+          channel,
+          action: actionType === "playground" ? "playground" : "call_tool",
+          toolId,
+          serverId: tool.serverId,
+          inputTokens: argTokens,
+          cacheHitTokens: 0,
+          outputTokens: pruned.prunedTokens,
+          rawBaselineInputTokens: argTokens,
+          rawBaselineOutputTokens: pruned.rawTokens,
+          latencyMs,
+          status: "ok",
+          note
+        })
+      : null;
 
     this.ledger.recordEvent({
       sessionId,
+      userId: authContext?.userId,
+      username: authContext?.username,
+      apiKeyId: authContext?.apiKeyId,
+      apiKeyName: authContext?.apiKeyName,
       mode,
       action: actionType,
       toolId,
@@ -334,13 +417,11 @@ export class GatewayRuntime {
       actualInputSchemaTokens: 0,
       rawOutputTokens: pruned.rawTokens,
       prunedOutputTokens: pruned.prunedTokens,
+      costYuan: metered?.costYuan ?? 0,
+      savedYuan: metered?.savedYuan ?? 0,
       latencyMs,
       cacheHit: mode === "proxy",
-      note: pruned.jmespathApplied
-        ? `JMESPath select applied (${pruned.rawTokens} -> ${pruned.prunedTokens} tok)`
-        : pruned.truncated
-          ? `Auto-paginated (${pruned.rawTokens} -> ${pruned.prunedTokens} tok, cursor=${pruned.cursor})`
-          : `Executed on ${tool.serverId}`
+      note
     });
 
     return {
@@ -348,6 +429,8 @@ export class GatewayRuntime {
       rawTokens: pruned.rawTokens,
       prunedTokens: pruned.prunedTokens,
       savingsRatio: pruned.savingsRatio,
+      costYuan: metered?.costYuan ?? 0,
+      savedYuan: metered?.savedYuan ?? 0,
       truncated: pruned.truncated,
       cursor: pruned.cursor,
       jmespathApplied: pruned.jmespathApplied,
@@ -356,17 +439,23 @@ export class GatewayRuntime {
   }
 
   /**
-   * Instantiates a northbound MCP SDK Server bound to a specific session and exposure mode (`proxy` or `mount`).
+   * Instantiates a northbound MCP SDK Server bound to a specific session in Prefix-Frozen Proxy Mode.
+   * Always freezes tools/list to 2 static meta-tools (`search_tools`, `call_tool`) -> 100% KV-Cache preservation.
    */
-  createMcpServer(options: { mode: GatewayMode; sessionId: string }): {
+  createMcpServer(options: {
+    mode?: GatewayMode;
+    sessionId: string;
+    authContext?: RequestAuthContext;
+  }): {
     server: Server;
     session: McpSessionState;
   } {
-    const { mode, sessionId } = options;
+    const { sessionId, authContext } = options;
+    const mode: GatewayMode = "proxy";
     const session: McpSessionState = {
       sessionId,
       mode,
-      mountedToolIds: new Set<string>(),
+      authContext,
       turnCount: 0,
       createdAt: new Date().toISOString()
     };
@@ -380,31 +469,17 @@ export class GatewayRuntime {
       {
         capabilities: {
           tools: {
-            listChanged: mode === "mount"
+            listChanged: false
           }
         }
       }
     );
 
     // ------------------------------------------------------------------
-    // Northbound tools/list handler
+    // Northbound tools/list handler (100% Prefix-Frozen Soft Exposure)
     // ------------------------------------------------------------------
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      if (mode === "proxy") {
-        // Prefix-Frozen Soft Exposure: ALWAYS returns exact byte-identical 2 meta-tools!
-        return { tools: PROXY_META_TOOLS };
-      }
-
-      // Dynamic Hard Mount mode: meta tools + lexicographically sorted native mounted tools
-      const mountedSorted = Array.from(session.mountedToolIds)
-        .sort((a, b) => a.localeCompare(b))
-        .map((id) => this.pool.getTool(id))
-        .filter((t): t is NonNullable<typeof t> => Boolean(t))
-        .map((t) => toNativeMcpToolSchema(t));
-
-      return {
-        tools: [...MOUNT_META_TOOLS, ...mountedSorted]
-      };
+      return { tools: PROXY_META_TOOLS };
     });
 
     // ------------------------------------------------------------------
@@ -414,8 +489,15 @@ export class GatewayRuntime {
       const toolName = request.params.name;
       const rawArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
 
-      // --- PROXY MODE HANDLERS ---
       if (toolName === "search_tools") {
+        const blockReason = this.assertBillingEligible(authContext);
+        if (blockReason) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: blockReason }]
+          };
+        }
+
         const queriesInput = Array.isArray(rawArgs.queries)
           ? rawArgs.queries.map((q) => String(q))
           : typeof rawArgs.query === "string"
@@ -444,17 +526,49 @@ export class GatewayRuntime {
         });
 
         session.turnCount += 1;
+        const cacheHit = session.turnCount > 1;
+        const queryTokens = countTokens(queriesInput.join(" "));
+        const metaTokens = this.ledger.getMetaToolsTokens();
+        const billedInputTokens = metaTokens + queryTokens;
+        const cacheHitTokens = cacheHit ? metaTokens : 0;
+
+        const metered = authContext
+          ? this.store.recordMeteredUsage({
+              userId: authContext.userId,
+              apiKeyId: authContext.apiKeyId,
+              apiKeyName: authContext.apiKeyName,
+              channel: "mcp_http",
+              action: "search_tools",
+              toolId: "search_tools",
+              serverId: "litemcp-router",
+              inputTokens: billedInputTokens,
+              cacheHitTokens,
+              outputTokens: trace.renderedTokens,
+              rawBaselineInputTokens: this.ledger.getFullCatalogTokens() + queryTokens,
+              rawBaselineOutputTokens: 0,
+              latencyMs: trace.latencyMs,
+              status: "ok",
+              note: `Matched ${trace.candidates.length}/${trace.totalTools} tools (${trace.embedBackend})`
+            })
+          : null;
+
         this.ledger.recordEvent({
           sessionId,
+          userId: authContext?.userId,
+          username: authContext?.username,
+          apiKeyId: authContext?.apiKeyId,
+          apiKeyName: authContext?.apiKeyName,
           mode,
           action: "search_tools",
           queries: queriesInput,
           rawInputSchemaTokens: this.ledger.getFullCatalogTokens(),
-          actualInputSchemaTokens: this.ledger.getMetaToolsTokens() + trace.renderedTokens,
+          actualInputSchemaTokens: metaTokens + trace.renderedTokens,
           rawOutputTokens: 0,
           prunedOutputTokens: trace.renderedTokens,
+          costYuan: metered?.costYuan ?? 0,
+          savedYuan: metered?.savedYuan ?? 0,
           latencyMs: trace.latencyMs,
-          cacheHit: session.turnCount > 1,
+          cacheHit,
           note: `Matched ${trace.candidates.length}/${trace.totalTools} tools (${trace.embedBackend})`
         });
 
@@ -479,165 +593,11 @@ export class GatewayRuntime {
           args: callArgs,
           select,
           cursor,
-          actionType: "call_tool"
+          actionType: "call_tool",
+          authContext,
+          channel: "mcp_http"
         });
 
-        return {
-          isError: result.isError,
-          content: [{ type: "text", text: result.text }]
-        };
-      }
-
-      // --- MOUNT MODE HANDLERS ---
-      if (mode === "mount" && toolName === "mount_tools") {
-        const t0 = performance.now();
-        const queriesInput = Array.isArray(rawArgs.queries)
-          ? rawArgs.queries.map((q) => String(q))
-          : [];
-        const rolePackId = typeof rawArgs.role_pack === "string" ? rawArgs.role_pack : undefined;
-        const topK = typeof rawArgs.top_k === "number" ? rawArgs.top_k : this.config.router.defaultTopK;
-
-        const newlyMounted: string[] = [];
-
-        if (rolePackId) {
-          const pack = this.config.rolePacks.find((p) => p.id === rolePackId);
-          if (pack) {
-            const packTools = this.pool
-              .getAllTools()
-              .filter((t) => pack.servers.includes(t.serverId))
-              .slice(0, Math.max(topK, 6));
-            for (const pt of packTools) {
-              if (!session.mountedToolIds.has(pt.toolId)) {
-                session.mountedToolIds.add(pt.toolId);
-                newlyMounted.push(pt.toolId);
-              }
-            }
-          }
-        }
-
-        if (queriesInput.length > 0) {
-          const trace = await this.router.route({
-            queries: queriesInput,
-            topK,
-            lastToolId: session.lastToolId,
-            enablePrewarm: true
-          });
-          for (const c of trace.candidates) {
-            if (!session.mountedToolIds.has(c.toolId)) {
-              session.mountedToolIds.add(c.toolId);
-              newlyMounted.push(c.toolId);
-            }
-          }
-        }
-
-        const mountedSchemas = Array.from(session.mountedToolIds)
-          .sort()
-          .map((id) => this.pool.getTool(id))
-          .filter((t): t is NonNullable<typeof t> => Boolean(t))
-          .map((t) => toNativeMcpToolSchema(t));
-
-        const mountedTokens = countJsonTokens([...MOUNT_META_TOOLS, ...mountedSchemas]);
-        const latencyMs = Number((performance.now() - t0).toFixed(2));
-
-        this.ledger.recordEvent({
-          sessionId,
-          mode,
-          action: "mount_tools",
-          queries: queriesInput,
-          rawInputSchemaTokens: this.ledger.getFullCatalogTokens(),
-          actualInputSchemaTokens: mountedTokens,
-          rawOutputTokens: 0,
-          prunedOutputTokens: 45,
-          latencyMs,
-          cacheHit: false,
-          note: `Hard-mounted ${newlyMounted.length} tools (total active: ${session.mountedToolIds.size})`
-        });
-
-        // Push official MCP list_changed notification!
-        if (newlyMounted.length > 0) {
-          await server.sendToolListChanged();
-        }
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  ok: true,
-                  mode: "mount",
-                  newly_mounted: newlyMounted,
-                  active_mounted_tools: Array.from(session.mountedToolIds).sort(),
-                  list_changed_notified: newlyMounted.length > 0,
-                  active_schema_tokens: mountedTokens
-                },
-                null,
-                2
-              )
-            }
-          ]
-        };
-      }
-
-      if (mode === "mount" && toolName === "unmount_tools") {
-        const clearAll = rawArgs.clear_all === true;
-        const toolIds = Array.isArray(rawArgs.tool_ids) ? rawArgs.tool_ids.map((s) => String(s)) : [];
-        let removed = 0;
-
-        if (clearAll || toolIds.length === 0) {
-          removed = session.mountedToolIds.size;
-          session.mountedToolIds.clear();
-        } else {
-          for (const id of toolIds) {
-            if (session.mountedToolIds.delete(id)) removed += 1;
-          }
-        }
-
-        if (removed > 0) {
-          await server.sendToolListChanged();
-        }
-
-        this.ledger.recordEvent({
-          sessionId,
-          mode,
-          action: "unmount_tools",
-          rawInputSchemaTokens: 0,
-          actualInputSchemaTokens: countJsonTokens(MOUNT_META_TOOLS),
-          rawOutputTokens: 0,
-          prunedOutputTokens: 30,
-          latencyMs: 0.5,
-          cacheHit: false,
-          note: `Unmounted ${removed} tools (remaining: ${session.mountedToolIds.size})`
-        });
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(
-                {
-                  ok: true,
-                  removed_count: removed,
-                  active_mounted_tools: Array.from(session.mountedToolIds).sort(),
-                  list_changed_notified: removed > 0
-                },
-                null,
-                2
-              )
-            }
-          ]
-        };
-      }
-
-      // --- DIRECT NATIVE TOOL EXECUTION IN MOUNT MODE ---
-      if (mode === "mount" && this.pool.getTool(toolName)) {
-        const result = await this.invokeToolDirect({
-          sessionId,
-          mode,
-          toolId: toolName,
-          args: rawArgs,
-          actionType: "native_call"
-        });
         return {
           isError: result.isError,
           content: [{ type: "text", text: result.text }]
@@ -646,7 +606,12 @@ export class GatewayRuntime {
 
       return {
         isError: true,
-        content: [{ type: "text", text: `Unknown tool '${toolName}' for gateway mode '${mode}'.` }]
+        content: [
+          {
+            type: "text",
+            text: `Unknown meta-tool '${toolName}'. Only 'search_tools' and 'call_tool' are exposed at top-level to preserve 100% Prefix KV-Cache.`
+          }
+        ]
       };
     });
 

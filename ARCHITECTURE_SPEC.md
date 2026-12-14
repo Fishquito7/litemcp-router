@@ -15,11 +15,9 @@
    - **本地 `stdio` 模式**：供独立开发者在 Claude Desktop / Cursor / Windsurf 本地零延迟挂载宿主机工具；
    - **公网 `Streamable HTTP` 模式（`/mcp`）+ 在线验收可视化工作台（`/`）**：部署于备案 HTTPS 域名后，评委免安装浏览器打开即测，或复制 `https://<domain>/mcp` 一键接入任意 MCP 客户端现场验真。
 
-2. **KV-Cache 友好的双模工具暴露（Prefix-Frozen Soft Proxy + Dynamic Hard Mount）**
-   - **默认主模式（`proxy` 软暴露模式 —— 100% 保 Prefix KV-Cache）**：
-     北向 `tools/list` 永远冻结为 **2 个极简元工具**（`search_tools`、`call_tool`，JSON 序列化键序严格固定，`~260 Tokens`）。检索命中的工具**不修改顶层 `tools/list`**，而是转译为紧凑 **TypeScript 函数签名**作为 `search_tools` 的返回文本注入**对话历史末尾（Tail Injection）**，确保多轮长对话 100% 命中大模型前缀 KV-Cache（享 1 折缓存计费与极低首字延迟），同时 100% 兼容不支持 `list_changed` 的客户端。
-   - **增强模式（`mount` 原生热挂载模式 —— 适配阶段性高频作业与现场视觉演示）**：
-     通过 `?mode=mount` 或 `--mode mount` 启用。北向暴露 `mount_tools`、`unmount_tools`，检索命中后将原生 Schema 加入当前会话活跃集（按字典序稳定排列），并主动推送 `notifications/tools/list_changed`，让支持动态刷新的客户端（如 MCP Inspector / Cursor）工具栏实时“动态长出/卸载”业务工具。
+2. **前缀冻结的 KV-Cache 零击穿工具暴露（Prefix-Frozen Soft Proxy + Turn-1 Zero-RTT）**
+   - **北向冻结前缀软暴露（`proxy` —— 100% 保护 Prefix KV-Cache，拒绝动态篡改 `tools/list`）**：
+     北向 `tools/list` 永远冻结为 **2 个极简元工具**（`search_tools`、`call_tool`，JSON 序列化键序严格固定，`~257 Tokens`）。检索命中的工具**绝不修改顶层 `tools/list`**（彻底规避朴素动态网关每轮触发 `list_changed` 导致整个历史上下文 KV-Cache 失效重算的成本陷阱），而是转译为紧凑 **TypeScript 函数签名**作为 `search_tools` 的返回文本注入**对话历史末尾（Tail Injection）**，确保多轮长对话 100% 命中大模型前缀 KV-Cache（享 1 折缓存计费与极低首字延迟），同时 100% 兼容所有 MCP 客户端。
    - **自有工作台首轮预路由（Turn-1 Zero-RTT Pre-Routing）**：
      Web 验收台的在线对话仅在**新会话第 1 轮（尚无历史缓存时）**花 `<10ms` 预检索并直接注入 Top-K 工具，省去 1 次元工具往返；第 2 轮起若需跨领域新工具，自动切换为尾部软暴露。
 
@@ -51,9 +49,9 @@
        └──────────────────┬───────────────────┘                      │                      │
                           ▼                                          ▼                      │
 +=========================================================================================+ │
-|                       1. 北向会话与模式编排层 (Northbound Session Gateway)                | │
-|   - Session 隔离管理 (mcp-session-id)                                                   | │
-|   - Proxy 软暴露引擎 (冻结2个元工具, sortKeys保缓存) | Mount 硬暴露引擎 (list_changed)     | │
+|                       1. 北向会话与前缀冻结网关层 (Northbound Session Gateway)            | │
+|   - Session 隔离管理 (mcp-session-id) + 可选 API Key 鉴权                                 | │
+|   - Prefix-Frozen 软暴露引擎 (恒定冻结 2 个元工具 + sortKeys 字节级确定性保 KV-Cache)       | │
 +============================================+============================================+ │
                                              ▼                                              │
 +=========================================================================================+ │
@@ -111,9 +109,9 @@ competiton/
 ├── models/                            # 本地 ONNX 量化小模型存放目录 (支持放入 A100 微调后的权重)
 │   └── README.md
 ├── src/
-│   ├── cli.ts                         # 统一入口：解析 --stdio / --http / --port / --mode (proxy|mount)
+│   ├── cli.ts                         # 统一入口：解析 --stdio / --http / --port / --export-catalog
 │   ├── server/
-│   │   ├── mcpGateway.ts              # 北向 MCP Server 核心：实现 proxy 软暴露 & mount 硬暴露双模协议处理器
+│   │   ├── mcpGateway.ts              # 北向 MCP Server 核心：实现冻结前缀软暴露协议处理器
 │   │   ├── stdioRunner.ts             # 本地 stdio 启动器（严禁污染 stdout，日志强制走 stderr！）
 │   │   └── httpServer.ts              # Express 服务：挂载 /mcp StreamableHTTP + /api/* + 静态前端
 │   ├── router/
@@ -190,13 +188,7 @@ competiton/
      - `select`: `string`（可选，JMESPath 投影表达式，如 `"items[:5].{id: order_id, refund: amount}"`）
      - `cursor`: `string`（可选，读取超长返回值的下一页游标）
 
-### 5.2 北向动态热挂载契约（`mount` 硬暴露模式）
-
-当连接 URL 携带 `?mode=mount` 或 CLI 指定 `--mode mount` 时：
-- 初始 `tools/list` 暴露 `mount_tools(queries, role_pack?)` 与 `unmount_tools(tool_ids?, clear_all?)`。
-- 调用 `mount_tools` 后，将检索到的 Top-K 工具（或整个 OPC 岗位包工具）并入该 `session` 的 `mountedToolIds` 集合，按 `tool_id` 字典序排序后调用 `await server.sendToolListChanged()`，使客户端立即刷新出原生工具定义；当客户端直接调用这些原生 `tool_id` 时，`CallToolRequestSchema` 自动路由至同一南向执行流水线。
-
-### 5.3 JSON Schema → TypeScript 签名蒸馏器（`schemaDistiller.ts`）
+### 5.2 JSON Schema → TypeScript 签名蒸馏器（`schemaDistiller.ts`）
 
 必须将任意标准 JSON Schema 编译为高信息密度单行/短行 TS 签名：
 - 提取 `properties`、`required`、`enum`、嵌套对象（最多展开 2 层，超深层折叠为 `Record<string, any>` 或命名内联字面量）及默认值。
@@ -279,9 +271,7 @@ competiton/
 
 - [ ] **Gate 1（工程构建与双栈产物）**：`npm run build` 零 TypeScript 编译错误（后端 TS + `web/` 前端静态产物均构建完成）。
 - [ ] **Gate 2（`stdio` 纯净度与端到端闭环）**：自动化测试以子进程拉起 `cli.ts --stdio`，通过官方 `StdioClientTransport` 连接：`listTools()` 精确返回 2 个元工具，且 `stdout` 无任何非 JSON-RPC 杂音；连续调用 `search_tools` 与 `call_tool` 成功返回预期结果。
-- [ ] **Gate 3（`Streamable HTTP` 双模协议与 CORS）**：启动 HTTP 服务，使用官方 `StreamableHTTPClientTransport` 分别测试：
-  - `proxy` 模式：跨多轮调用 `listTools()` 返回的 JSON 字符串**字节级 100% 一致**（验证 Prefix KV-Cache 不变量）；
-  - `mount` 模式（`/mcp?mode=mount`）：调用 `mount_tools` 后客户端确实收到 `notifications/tools/list_changed` 回调，再次 `listTools()` 已动态挂载上目标原生工具，调用 `unmount_tools` 后恢复初始态。
+- [ ] **Gate 3（`Streamable HTTP` 会话隔离、CORS 与 Prefix KV-Cache 冻结不变量）**：启动 HTTP 服务，验证 CORS 暴露 `mcp-session-id`；使用官方 `StreamableHTTPClientTransport` 并发连接多会话校验会话隔离与 `DELETE /mcp` 销毁；验证跨多轮跨领域调用后 `listTools()` 返回的 JSON 字符串**字节级 100% 一致**且 `listChanged` 已禁用（杜绝顶层 `tools/list` 突变击穿缓存）。
 - [ ] **Gate 4（200+ OPC 工具池规模与真实 Token 压缩比）**：注册表内工具总数 `>= 200`；经 `js-tiktoken` 实测，全量原生 JSON Schema 总 Token `>= 40,000`，而 `proxy` 模式首轮元工具 + Top-3 蒸馏 TS 签名总计 `<= 600 Tokens`（**入向 Schema Token 压缩率 `>= 98%`**）。
 - [ ] **Gate 5（出向 Payload 裁剪与分页闭环）**：调用返回百行大 JSON 的沙箱工具（原始返回 `> 3,000 Tokens`），验证传入 `select` JMESPath 后输出被精准投影，以及不传 `select` 超限时自动触发截断并可通过返回的 `cursor` 拉取第 2 页（**出向 Token 压缩率 `>= 80%`**）。
 - [ ] **Gate 6（本地参数预校验拦截与真实子进程懒唤醒）**：

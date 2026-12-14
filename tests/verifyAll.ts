@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { getProjectRoot, loadRouterConfig } from "../src/config/loadConfig.js";
 import { countTokens } from "../src/optimizer/tokenLedger.js";
 import { createHttpGatewayServer } from "../src/server/httpServer.js";
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   const config = loadRouterConfig();
 
   console.log("=================================================================");
-  console.log(" LiteMCP-Router 8-Gate Full-Stack Acceptance Verification Suite");
+  console.log(" LiteMCP-Router 9-Gate Full-Stack Acceptance Verification Suite");
   console.log("=================================================================\n");
 
   // -------------------------------------------------------------------------
@@ -178,37 +178,134 @@ async function main(): Promise<void> {
     }
   });
 
-  // Boot shared HTTP server on ephemeral port for Gates 3..8
+  // Boot shared HTTP server on ephemeral port with isolated temp store for Gates 3..9
+  const tempStorePath = path.join(os.tmpdir(), `litemcp-verify-${Date.now()}.json`);
   const httpHandle = await createHttpGatewayServer({
     config,
     port: 0,
     host: "127.0.0.1",
-    defaultMode: "proxy"
+    defaultMode: "proxy",
+    storePath: tempStorePath
   });
   const baseUrl = `http://127.0.0.1:${httpHandle.port}`;
 
+  // Shared test accounts provisioned during Gate 3 and verified across Gates 8 & 9
+  let aliceJwt = "";
+  let aliceId = "";
+  let aliceApiKeyId = "";
+  let aliceSecretKey = "";
+  let bobJwt = "";
+  let bobId = "";
+  let bobSecretKey = "";
+
   try {
     // -----------------------------------------------------------------------
-    // GATE 3: Streamable HTTP dual-mode protocol (proxy byte-invariant + mount list_changed) & CORS
+    // GATE 3: Streamable HTTP Bearer Auth, Session Isolation, CORS & Prefix KV-Cache Invariance
     // -----------------------------------------------------------------------
-    await runGate("Gate 3: Streamable HTTP 双模协议与 CORS", async () => {
+    await runGate("Gate 3: Streamable HTTP Bearer 鉴权、会话隔离、CORS 与 Prefix KV-Cache 冻结不变量", async () => {
       // 3A. Verify CORS exposes mcp-session-id
       const optRes = await fetch(`${baseUrl}/mcp`, {
         method: "OPTIONS",
         headers: {
           Origin: "https://inspector.modelcontextprotocol.io",
           "Access-Control-Request-Method": "POST",
-          "Access-Control-Request-Headers": "content-type,mcp-session-id"
+          "Access-Control-Request-Headers": "content-type,authorization,mcp-session-id"
         }
       });
       const exposed = (optRes.headers.get("access-control-expose-headers") ?? "").toLowerCase();
       assert.ok(exposed.includes("mcp-session-id"), `CORS missing exposed mcp-session-id header: ${exposed}`);
 
-      // 3B. Proxy mode: byte-for-byte identical tools/list across multiple turns
-      const proxyTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
-      const proxyClient = new Client({ name: "gate3-proxy", version: "1.0.0" }, { capabilities: {} });
+      // 3B. Unauthenticated POST /mcp MUST be rejected with 401
+      const unauthRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
+      });
+      assert.equal(unauthRes.status, 401, "Unauthenticated /mcp request must return 401");
+
+      // Register two isolated teammates (Alice & Bob) and mint Bearer API keys
+      const regAlice = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "alice_qa", password: "password123", displayName: "测试队员 Alice" })
+      });
+      assert.equal(regAlice.status, 201);
+      const aliceData = (await regAlice.json()) as { token: string; user: { id: string; role: string; balanceYuan: number } };
+      assert.equal(aliceData.user.role, "user");
+      assert.equal(aliceData.user.balanceYuan, 20);
+      aliceJwt = aliceData.token;
+      aliceId = aliceData.user.id;
+
+      const regBob = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "bob_qa", password: "password123", displayName: "测试队员 Bob" })
+      });
+      assert.equal(regBob.status, 201);
+      const bobData = (await regBob.json()) as { token: string; user: { id: string } };
+      bobJwt = bobData.token;
+      bobId = bobData.user.id;
+
+      const aliceKeyRes = await fetch(`${baseUrl}/api/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceJwt}` },
+        body: JSON.stringify({ name: "Alice Cursor Key" })
+      });
+      assert.equal(aliceKeyRes.status, 201);
+      const aliceKeyJson = (await aliceKeyRes.json()) as { apiKey: { id: string }; secretKey: string };
+      aliceApiKeyId = aliceKeyJson.apiKey.id;
+      aliceSecretKey = aliceKeyJson.secretKey;
+      assert.ok(aliceSecretKey.startsWith("sk-lmcp-"));
+
+      const bobKeyRes = await fetch(`${baseUrl}/api/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${bobJwt}` },
+        body: JSON.stringify({ name: "Bob Inspector Key" })
+      });
+      assert.equal(bobKeyRes.status, 201);
+      const bobKeyJson = (await bobKeyRes.json()) as { secretKey: string };
+      bobSecretKey = bobKeyJson.secretKey;
+
+      // 3C. Prefix-Frozen Proxy mode with Bearer API key: byte-identical tools/list across turns
+      const proxyTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: { headers: { Authorization: `Bearer ${aliceSecretKey}` } }
+      });
+      const proxyClient = new Client({ name: "gate3-proxy-a", version: "1.0.0" }, { capabilities: {} });
       await proxyClient.connect(proxyTransport);
+
+      // 3D. Concurrent second client session with Bob's Bearer key
+      const secondTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: { headers: { Authorization: `Bearer ${bobSecretKey}` } }
+      });
+      const secondClient = new Client({ name: "gate3-proxy-b", version: "1.0.0" }, { capabilities: {} });
+      await secondClient.connect(secondTransport);
+
       try {
+        assert.ok(proxyTransport.sessionId, "Expected non-empty mcp-session-id for client A");
+        assert.ok(secondTransport.sessionId, "Expected non-empty mcp-session-id for client B");
+        assert.notEqual(
+          proxyTransport.sessionId,
+          secondTransport.sessionId,
+          "Concurrent HTTP sessions must receive isolated mcp-session-id values"
+        );
+
+        // Cross-tenant session hijack check: Bob cannot use Alice's mcp-session-id!
+        const hijackRes = await fetch(`${baseUrl}/mcp`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${bobSecretKey}`,
+            "mcp-session-id": proxyTransport.sessionId!
+          }
+        });
+        assert.equal(hijackRes.status, 403, "Cross-tenant session reuse must be blocked with 403");
+
+        const serverCaps = proxyClient.getServerCapabilities();
+        assert.notEqual(
+          serverCaps?.tools?.listChanged,
+          true,
+          "listChanged capability must be disabled to enforce frozen prefix KV-Cache policy"
+        );
+
         const list1 = JSON.stringify((await proxyClient.listTools()).tools);
         await proxyClient.callTool({
           name: "search_tools",
@@ -225,62 +322,33 @@ async function main(): Promise<void> {
         });
         const list3 = JSON.stringify((await proxyClient.listTools()).tools);
 
-        assert.equal(list1, list2, "Proxy mode tools/list mutated between turn 1 and turn 2!");
-        assert.equal(list2, list3, "Proxy mode tools/list mutated between turn 2 and turn 3!");
+        assert.equal(list1, list2, "tools/list mutated between turn 1 and turn 2!");
+        assert.equal(list2, list3, "tools/list mutated between turn 2 and turn 3!");
+
+        // Verify mount_tools is NOT exposed (strictly removed per KV-Cache strategy)
+        const unexposedRes = await secondClient.callTool({
+          name: "mount_tools",
+          arguments: { queries: ["电商退货"] }
+        });
+        assert.equal(unexposedRes.isError, true, "mount_tools should be rejected in unified frozen-prefix architecture");
+
+        const sidToClose = secondTransport.sessionId!;
+        await secondTransport.terminateSession();
+        const postDeleteCheck = await fetch(`${baseUrl}/mcp`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${bobSecretKey}`,
+            "mcp-session-id": sidToClose
+          }
+        });
+        assert.equal(postDeleteCheck.status, 400, "Terminated session ID must no longer be accepted on GET /mcp");
+
+        return `401 enforced without Bearer; CORS exposed mcp-session-id; cross-tenant session hijack blocked (403); 2 isolated Bearer sessions verified; tools/list 100% byte-identical across 3 turns`;
       } finally {
         await proxyClient.close().catch(() => {});
         await proxyTransport.close().catch(() => {});
-      }
-
-      // 3C. Mount mode: mount_tools triggers notifications/tools/list_changed & native tools appear; unmount restores
-      const mountTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp?mode=mount`));
-      const mountClient = new Client({ name: "gate3-mount", version: "1.0.0" }, { capabilities: {} });
-      let listChangedCount = 0;
-      mountClient.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
-        listChangedCount += 1;
-      });
-      await mountClient.connect(mountTransport);
-      try {
-        const initialTools = (await mountClient.listTools()).tools;
-        assert.equal(initialTools.length, 2, "Mount mode should start with 2 meta tools");
-
-        await mountClient.callTool({
-          name: "mount_tools",
-          arguments: { queries: ["查询单笔电商退货单详细原因"], top_k: 3 }
-        });
-        // Brief pause for SSE notification delivery
-        await new Promise((r) => setTimeout(r, 150));
-
-        assert.ok(listChangedCount >= 1, `Expected >=1 notifications/tools/list_changed, got ${listChangedCount}`);
-        const afterMount = (await mountClient.listTools()).tools;
-        assert.ok(afterMount.length > 2, `Expected native tools mounted, got ${afterMount.length}`);
-        assert.ok(
-          afterMount.some((t) => t.name === "shop__get_refund_detail"),
-          `Expected shop__get_refund_detail in mounted tools: ${afterMount.map((t) => t.name).join(",")}`
-        );
-
-        // Execute mounted native tool directly
-        const nativeRes = await mountClient.callTool({
-          name: "shop__get_refund_detail",
-          arguments: { order_id: "ORD-20261213-8801" }
-        });
-        const nativeJson = JSON.parse(extractTextContent(nativeRes)) as { ok?: boolean };
-        assert.equal(nativeJson.ok, true, "Direct native tool execution in mount mode failed");
-
-        const prevNotif = listChangedCount;
-        await mountClient.callTool({
-          name: "unmount_tools",
-          arguments: { clear_all: true }
-        });
-        await new Promise((r) => setTimeout(r, 150));
-        assert.ok(listChangedCount > prevNotif, "Expected list_changed notification after unmount_tools");
-        const afterUnmount = (await mountClient.listTools()).tools;
-        assert.equal(afterUnmount.length, 2, "Expected tools/list to return to 2 meta tools after unmount");
-
-        return `CORS exposed mcp-session-id; Proxy mode tools/list 100% byte-identical across 3 turns; Mount mode fired ${listChangedCount} list_changed notifications (2 -> ${afterMount.length} -> 2 tools)`;
-      } finally {
-        await mountClient.close().catch(() => {});
-        await mountTransport.close().catch(() => {});
+        await secondClient.close().catch(() => {});
+        await secondTransport.close().catch(() => {});
       }
     });
 
@@ -466,15 +534,17 @@ async function main(): Promise<void> {
     });
 
     // -----------------------------------------------------------------------
-    // GATE 8: Web Judge Verification Console HTML + REST APIs integrity
+    // GATE 8: Web Judge Verification Console HTML + Authenticated REST APIs integrity
     // -----------------------------------------------------------------------
-    await runGate("Gate 8: Web 现场验收大屏与全量 REST API 完整性", async () => {
+    await runGate("Gate 8: Web 开放平台大屏与认证 REST API 完整性", async () => {
       const htmlRes = await fetch(`${baseUrl}/`);
       assert.equal(htmlRes.status, 200);
       const html = await htmlRes.text();
       assert.ok(html.includes('<div id="root">'), "Dashboard index.html missing React root mount");
 
-      const ovRes = await fetch(`${baseUrl}/api/overview`);
+      const authHeaders = { Authorization: `Bearer ${aliceJwt}` };
+
+      const ovRes = await fetch(`${baseUrl}/api/overview`, { headers: authHeaders });
       assert.equal(ovRes.status, 200);
       const ov = (await ovRes.json()) as {
         tokens: { totalToolsRegistered: number; fullCatalogTokens: number };
@@ -483,7 +553,7 @@ async function main(): Promise<void> {
       assert.ok(ov.tokens.totalToolsRegistered >= 200);
       assert.ok(ov.tokens.fullCatalogTokens >= 40000);
 
-      const cmpRes = await fetch(`${baseUrl}/api/benchmark/compare?turns=20`);
+      const cmpRes = await fetch(`${baseUrl}/api/benchmark/compare?turns=20`, { headers: authHeaders });
       assert.equal(cmpRes.status, 200);
       const cmp = (await cmpRes.json()) as {
         points: unknown[];
@@ -495,7 +565,7 @@ async function main(): Promise<void> {
 
       const inspRes = await fetch(`${baseUrl}/api/router/inspect`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ queries: ["查询昨日退货订单"], topK: 4 })
       });
       assert.equal(inspRes.status, 200);
@@ -508,7 +578,7 @@ async function main(): Promise<void> {
 
       const chatRes = await fetch(`${baseUrl}/api/playground/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ message: "帮我查一下店铺昨天待处理退货列表", turn: 1 })
       });
       assert.equal(chatRes.status, 200);
@@ -519,10 +589,137 @@ async function main(): Promise<void> {
       assert.equal(chat.strategy, "turn1_zero_rtt_preroute");
       assert.ok(chat.tokenAccounting.savingsVsFullPct > 90);
 
-      return `GET / (React SPA 200) + /api/overview + /api/benchmark/compare (20 turns, -${cmp.totals.savingsVsFullPct}%) + /api/router/inspect (-${insp.topToolSchemaComparison.compressionPct}% schema) + /api/playground/chat all verified`;
+      return `GET / (React SPA 200) + authenticated /api/overview + /api/benchmark/compare (-${cmp.totals.savingsVsFullPct}%) + /api/router/inspect (-${insp.topToolSchemaComparison.compressionPct}% schema) + /api/playground/chat verified`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 9: Commercial API Billing, User Isolation, Key Revocation & Admin RBAC
+    // -----------------------------------------------------------------------
+    await runGate("Gate 9: 商业化按量计费、多租户隔离、密钥吊销与管理员专属审计", async () => {
+      // 9A. Alice's metered usage & balance deduction from Gate 3 (/mcp) + Gate 8 (Playground)
+      const aliceUsageRes = await fetch(`${baseUrl}/api/usage/summary`, {
+        headers: { Authorization: `Bearer ${aliceJwt}` }
+      });
+      assert.equal(aliceUsageRes.status, 200);
+      const aliceUsage = (await aliceUsageRes.json()) as {
+        user: { balanceYuan: number; totalSpentYuan: number; totalRequests: number };
+        totals: { requests: number; costYuan: number; savedYuan: number; totalTokens: number };
+        dailySeries: Array<{ requests: number }>;
+        recentLogs: Array<{ userId: string }>;
+      };
+      assert.ok(aliceUsage.totals.requests >= 4, `Expected >=4 metered requests for Alice, got ${aliceUsage.totals.requests}`);
+      assert.ok(aliceUsage.totals.costYuan > 0, "Expected positive RMB cost billed for Alice");
+      assert.ok(aliceUsage.user.balanceYuan < 20, "Expected Alice's ¥20 trial balance to be deducted");
+      assert.ok(aliceUsage.recentLogs.every((l) => l.userId === aliceId), "Alice's logs must strictly belong to Alice");
+
+      // 9B. Strict user isolation for Bob (cannot see Alice's calls, cannot revoke Alice's key, cannot access /api/admin/*)
+      const bobUsageRes = await fetch(`${baseUrl}/api/usage/summary`, {
+        headers: { Authorization: `Bearer ${bobJwt}` }
+      });
+      assert.equal(bobUsageRes.status, 200);
+      const bobUsage = (await bobUsageRes.json()) as { totals: { requests: number }; recentLogs: Array<{ userId: string }> };
+      assert.equal(bobUsage.totals.requests, 0, "Bob must see 0 requests (complete isolation from Alice)");
+      assert.equal(bobUsage.recentLogs.length, 0);
+
+      const bobRevokeAliceRes = await fetch(`${baseUrl}/api/keys/${aliceApiKeyId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${bobJwt}` }
+      });
+      assert.equal(bobRevokeAliceRes.status, 403, "Bob must NOT be allowed to revoke Alice's API key");
+
+      const bobAdminRes = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { Authorization: `Bearer ${bobJwt}` }
+      });
+      assert.equal(bobAdminRes.status, 403, "Standard user Bob must receive 403 on /api/admin/*");
+
+      // 9C. Revoking Alice's key immediately blocks Bearer /mcp access (401)
+      const aliceRevokeRes = await fetch(`${baseUrl}/api/keys/${aliceApiKeyId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${aliceJwt}` }
+      });
+      assert.equal(aliceRevokeRes.status, 200);
+
+      const revokedMcpRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceSecretKey}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
+      });
+      assert.equal(revokedMcpRes.status, 401, "Revoked API key must be rejected with 401 on /mcp");
+
+      // 9D. Admin login -> global oversight + balance top-up + account suspension + zero-balance 402 block
+      const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account: process.env.ADMIN_USERNAME || "admin",
+          password: process.env.ADMIN_PASSWORD || "admin123456"
+        })
+      });
+      assert.equal(adminLoginRes.status, 200);
+      const adminLogin = (await adminLoginRes.json()) as { token: string; user: { role: string } };
+      assert.equal(adminLogin.user.role, "admin");
+      const adminHeaders = { Authorization: `Bearer ${adminLogin.token}`, "Content-Type": "application/json" };
+
+      const adminOvRes = await fetch(`${baseUrl}/api/admin/overview`, { headers: adminHeaders });
+      assert.equal(adminOvRes.status, 200);
+      const adminOv = (await adminOvRes.json()) as {
+        teamStats: { totalUsers: number; totalLifetimeRequests: number };
+      };
+      assert.ok(adminOv.teamStats.totalUsers >= 3, "Admin must see admin + Alice + Bob");
+      assert.ok(adminOv.teamStats.totalLifetimeRequests >= 4, "Admin must see Alice's calls in team totals");
+
+      // Admin tops up Bob by +¥50
+      const topupRes = await fetch(`${baseUrl}/api/admin/users/${bobId}/balance`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({ deltaYuan: 50, memo: "Gate9 topup test" })
+      });
+      assert.equal(topupRes.status, 200);
+      const topupJson = (await topupRes.json()) as { user: { balanceYuan: number } };
+      assert.equal(topupJson.user.balanceYuan, 70);
+
+      // Admin suspends Bob -> Bob's active Bearer key is immediately blocked on /mcp with 403
+      const suspendRes = await fetch(`${baseUrl}/api/admin/users/${bobId}/status`, {
+        method: "PATCH",
+        headers: adminHeaders,
+        body: JSON.stringify({ status: "suspended" })
+      });
+      assert.equal(suspendRes.status, 200);
+      const suspendedMcpRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${bobSecretKey}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
+      });
+      assert.equal(suspendedMcpRes.status, 403, "Suspended teammate's Bearer key must be blocked with 403");
+
+      // Admin drains Alice's balance to ¥0 -> Alice's new Bearer key returns 402 Payment Required
+      const aliceNewKeyRes = await fetch(`${baseUrl}/api/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceJwt}` },
+        body: JSON.stringify({ name: "Alice Key 2" })
+      });
+      const aliceNewKey = ((await aliceNewKeyRes.json()) as { secretKey: string }).secretKey;
+      await fetch(`${baseUrl}/api/admin/users/${aliceId}/balance`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({ deltaYuan: -999, memo: "Drain for 402 check" })
+      });
+      const zeroBalRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${aliceNewKey}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
+      });
+      assert.equal(zeroBalRes.status, 402, "Zero-balance account must receive 402 Payment Required on /mcp");
+
+      return `Alice billed ¥${aliceUsage.totals.costYuan.toFixed(5)} (${aliceUsage.totals.requests} calls, bal ¥${aliceUsage.user.balanceYuan.toFixed(4)}); Bob isolated (0 leaks, 403 on admin & cross-key); revoked key->401; admin top-up/suspend->403; zero-balance->402`;
     });
   } finally {
     await httpHandle.close();
+    try {
+      if (fs.existsSync(tempStorePath)) fs.unlinkSync(tempStorePath);
+    } catch {
+      // ignore temp cleanup failure
+    }
   }
 
   console.log("\n=================================================================");

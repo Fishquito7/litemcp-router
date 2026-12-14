@@ -23,8 +23,8 @@ export function loadRouterConfig(customPath?: string): RouterConfig {
   if (process.env.PUBLIC_BASE_URL) {
     parsed.gateway.publicBaseUrl = process.env.PUBLIC_BASE_URL;
   }
-  if (process.env.MCP_DEFAULT_MODE === "proxy" || process.env.MCP_DEFAULT_MODE === "mount") {
-    parsed.gateway.defaultMode = process.env.MCP_DEFAULT_MODE;
+  if (process.env.MCP_DEFAULT_MODE === "proxy") {
+    parsed.gateway.defaultMode = "proxy";
   }
   if (process.env.EMBED_MODEL_ID) {
     parsed.router.remoteModelId = process.env.EMBED_MODEL_ID;

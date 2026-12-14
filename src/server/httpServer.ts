@@ -5,7 +5,8 @@ import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import cors from "cors";
-import express, { type NextFunction, type Request, type Response } from "express";
+import express, { type Response } from "express";
+import { AuthService, type AuthenticatedRequest } from "../auth/authService.js";
 import { getProjectRoot } from "../config/loadConfig.js";
 import { PlaygroundAgent } from "../demo/playgroundAgent.js";
 import { toNativeMcpToolSchema } from "../optimizer/tokenLedger.js";
@@ -15,6 +16,9 @@ import { GatewayRuntime } from "./mcpGateway.js";
 
 interface HttpMcpSessionEntry {
   sessionId: string;
+  userId: string;
+  username: string;
+  apiKeyId: string;
   mode: GatewayMode;
   transport: StreamableHTTPServerTransport;
   closeServer: () => Promise<void>;
@@ -24,6 +28,7 @@ export interface HttpServerHandle {
   app: express.Express;
   httpServer: http.Server;
   runtime: GatewayRuntime;
+  auth: AuthService;
   port: number;
   close: () => Promise<void>;
 }
@@ -34,11 +39,13 @@ export async function createHttpGatewayServer(options: {
   host?: string;
   defaultMode?: GatewayMode;
   runtime?: GatewayRuntime;
+  storePath?: string;
 }): Promise<HttpServerHandle> {
   const { config } = options;
-  const runtime = options.runtime ?? new GatewayRuntime(config);
+  const runtime = options.runtime ?? new GatewayRuntime(config, { storePath: options.storePath });
   await runtime.init();
 
+  const auth = new AuthService(runtime.store);
   const playground = new PlaygroundAgent(runtime);
   const app = express();
 
@@ -53,34 +60,15 @@ export async function createHttpGatewayServer(options: {
   );
   app.use(express.json({ limit: "4mb" }));
 
-  // Optional demo auth middleware for /mcp (Header Bearer or URL ?key=...)
-  const mcpAuthMiddleware = (req: Request, res: Response, next: NextFunction): void => {
-    const requiredKey = process.env.DEMO_API_KEY?.trim();
-    if (!requiredKey) {
-      next();
-      return;
-    }
-    const authHeader = req.header("authorization") ?? "";
-    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    const queryKey = typeof req.query.key === "string" ? req.query.key.trim() : "";
-    if (bearer === requiredKey || queryKey === requiredKey) {
-      next();
-      return;
-    }
-    res.status(401).json({
-      jsonrpc: "2.0",
-      error: { code: -32001, message: "Unauthorized: pass ?key=<DEMO_API_KEY> or Authorization: Bearer <token>" },
-      id: null
-    });
-  };
-
   // =========================================================================
   // 1. Northbound MCP Streamable HTTP Endpoint (/mcp: POST, GET, DELETE)
+  //    Protected by Bearer API Key (`Authorization: Bearer sk-lmcp-...`)
   // =========================================================================
   const mcpSessions = new Map<string, HttpMcpSessionEntry>();
 
-  const handleMcpPost = async (req: Request, res: Response): Promise<void> => {
+  const handleMcpPost = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      const mcpAuth = req.mcpAuth!;
       const sessionIdHeader = req.header("mcp-session-id");
 
       if (sessionIdHeader) {
@@ -89,6 +77,15 @@ export async function createHttpGatewayServer(options: {
           res.status(404).json({
             jsonrpc: "2.0",
             error: { code: -32001, message: `Unknown or expired mcp-session-id: ${sessionIdHeader}` },
+            id: null
+          });
+          return;
+        }
+        // Strict tenant isolation: session must belong to the same user as the Bearer API key
+        if (existing.userId !== mcpAuth.user.id) {
+          res.status(403).json({
+            jsonrpc: "2.0",
+            error: { code: -32001, message: "Forbidden: mcp-session-id belongs to another account" },
             id: null
           });
           return;
@@ -107,22 +104,27 @@ export async function createHttpGatewayServer(options: {
         return;
       }
 
-      const modeParam = typeof req.query.mode === "string" ? req.query.mode.toLowerCase() : "";
-      const mode: GatewayMode =
-        modeParam === "mount"
-          ? "mount"
-          : modeParam === "proxy"
-            ? "proxy"
-            : options.defaultMode ?? config.gateway.defaultMode;
-
+      const mode: GatewayMode = "proxy";
       const generatedSessionId = crypto.randomUUID();
-      const { server } = runtime.createMcpServer({ mode, sessionId: generatedSessionId });
+      const { server } = runtime.createMcpServer({
+        mode,
+        sessionId: generatedSessionId,
+        authContext: {
+          userId: mcpAuth.user.id,
+          username: mcpAuth.user.username,
+          apiKeyId: mcpAuth.apiKey.id,
+          apiKeyName: mcpAuth.apiKey.name
+        }
+      });
 
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => generatedSessionId,
         onsessioninitialized: (sid) => {
           mcpSessions.set(sid, {
             sessionId: sid,
+            userId: mcpAuth.user.id,
+            username: mcpAuth.user.username,
+            apiKeyId: mcpAuth.apiKey.id,
             mode,
             transport,
             closeServer: async () => {
@@ -131,6 +133,8 @@ export async function createHttpGatewayServer(options: {
           });
           logger.info("HttpGateway", "MCP Streamable HTTP session initialized", {
             sessionId: sid,
+            user: mcpAuth.user.username,
+            apiKey: mcpAuth.apiKey.keyPrefix,
             mode
           });
         },
@@ -164,7 +168,8 @@ export async function createHttpGatewayServer(options: {
     }
   };
 
-  const handleMcpGet = async (req: Request, res: Response): Promise<void> => {
+  const handleMcpGet = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    const mcpAuth = req.mcpAuth!;
     const sessionIdHeader = req.header("mcp-session-id");
     if (!sessionIdHeader || !mcpSessions.has(sessionIdHeader)) {
       res.status(400).json({
@@ -175,10 +180,19 @@ export async function createHttpGatewayServer(options: {
       return;
     }
     const entry = mcpSessions.get(sessionIdHeader)!;
+    if (entry.userId !== mcpAuth.user.id) {
+      res.status(403).json({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Forbidden: mcp-session-id belongs to another account" },
+        id: null
+      });
+      return;
+    }
     await entry.transport.handleRequest(req, res);
   };
 
-  const handleMcpDelete = async (req: Request, res: Response): Promise<void> => {
+  const handleMcpDelete = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    const mcpAuth = req.mcpAuth!;
     const sessionIdHeader = req.header("mcp-session-id");
     if (!sessionIdHeader || !mcpSessions.has(sessionIdHeader)) {
       res.status(404).json({
@@ -189,17 +203,25 @@ export async function createHttpGatewayServer(options: {
       return;
     }
     const entry = mcpSessions.get(sessionIdHeader)!;
+    if (entry.userId !== mcpAuth.user.id) {
+      res.status(403).json({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Forbidden: mcp-session-id belongs to another account" },
+        id: null
+      });
+      return;
+    }
     await entry.transport.handleRequest(req, res);
     mcpSessions.delete(sessionIdHeader);
     runtime.removeSession(sessionIdHeader);
   };
 
-  app.post("/mcp", mcpAuthMiddleware, (req, res) => void handleMcpPost(req, res));
-  app.get("/mcp", mcpAuthMiddleware, (req, res) => void handleMcpGet(req, res));
-  app.delete("/mcp", mcpAuthMiddleware, (req, res) => void handleMcpDelete(req, res));
+  app.post("/mcp", auth.requireMcpBearerKey, (req, res) => void handleMcpPost(req as AuthenticatedRequest, res));
+  app.get("/mcp", auth.requireMcpBearerKey, (req, res) => void handleMcpGet(req as AuthenticatedRequest, res));
+  app.delete("/mcp", auth.requireMcpBearerKey, (req, res) => void handleMcpDelete(req as AuthenticatedRequest, res));
 
   // =========================================================================
-  // 2. Web Judge Verification Console APIs (/api/*)
+  // 2. Public Health, Pricing & Account Authentication APIs
   // =========================================================================
   app.get("/api/health", (_req, res) => {
     res.json({
@@ -209,25 +231,192 @@ export async function createHttpGatewayServer(options: {
       embedBackend: runtime.router.getEmbedBackend(),
       embedModel: runtime.router.getEmbedModelLabel(),
       totalTools: runtime.pool.getAllTools().length,
-      activeMcpSessions: mcpSessions.size,
+      inviteCodeRequired: Boolean(process.env.INVITE_CODE?.trim()),
       timestamp: new Date().toISOString()
     });
   });
 
-  app.get("/api/overview", (_req, res) => {
+  app.get("/api/billing/pricing", (_req, res) => {
+    res.json({
+      pricing: runtime.store.getPricingSchedule(),
+      fullCatalogTokens: runtime.ledger.getFullCatalogTokens(),
+      metaToolsTokens: runtime.ledger.getMetaToolsTokens(),
+      totalToolsRegistered: runtime.pool.getAllTools().length
+    });
+  });
+
+  app.post("/api/auth/register", (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requiredInvite = process.env.INVITE_CODE?.trim();
+      if (requiredInvite) {
+        const provided = typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
+        if (provided !== requiredInvite) {
+          res.status(403).json({ ok: false, error: "邀请码不正确，请联系团队管理员获取" });
+          return;
+        }
+      }
+
+      const username = typeof body.username === "string" ? body.username : "";
+      const password = typeof body.password === "string" ? body.password : "";
+      const email = typeof body.email === "string" ? body.email : undefined;
+      const displayName = typeof body.displayName === "string" ? body.displayName : undefined;
+
+      const user = runtime.store.registerUser({ username, password, email, displayName });
+      const token = auth.signSessionToken(user);
+      res.status(201).json({ ok: true, token, user });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/auth/login", (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const account =
+        typeof body.account === "string"
+          ? body.account
+          : typeof body.username === "string"
+            ? body.username
+            : "";
+      const password = typeof body.password === "string" ? body.password : "";
+
+      if (!account || !password) {
+        res.status(400).json({ ok: false, error: "请输入账号和密码" });
+        return;
+      }
+
+      const user = runtime.store.authenticateUser(account, password);
+      if (!user) {
+        res.status(401).json({ ok: false, error: "用户名或密码错误" });
+        return;
+      }
+      const token = auth.signSessionToken(user);
+      res.json({ ok: true, token, user });
+    } catch (err) {
+      res.status(403).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // =========================================================================
+  // 3. Authenticated User-Isolated APIs (Bearer Session JWT)
+  // =========================================================================
+  app.get("/api/auth/me", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const freshUser = runtime.store.getUserById(authReq.authUser!.id);
+    res.json({ ok: true, user: freshUser });
+  });
+
+  app.post("/api/auth/change-password", auth.requireUser, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      runtime.store.changePassword(
+        authReq.authUser!.id,
+        typeof body.oldPassword === "string" ? body.oldPassword : "",
+        typeof body.newPassword === "string" ? body.newPassword : ""
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // --- API Keys (Strictly scoped to current user) ---
+  app.get("/api/keys", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const keys = runtime.store.listApiKeysForUser(authReq.authUser!.id);
+    res.json({ ok: true, keys });
+  });
+
+  app.post("/api/keys", auth.requireUser, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const name = typeof body.name === "string" ? body.name : "";
+      const created = runtime.store.createApiKey(authReq.authUser!.id, name);
+      res.status(201).json({
+        ok: true,
+        apiKey: created.apiKey,
+        secretKey: created.secretKey
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete("/api/keys/:keyId", auth.requireUser, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const keyId = String(req.params.keyId ?? "");
+      const revoked = runtime.store.revokeApiKey(
+        keyId,
+        authReq.authUser!.id,
+        authReq.authUser!.role === "admin"
+      );
+      res.json({ ok: true, apiKey: revoked });
+    } catch (err) {
+      res.status(403).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // --- DeepSeek-Style Usage & Billing (Strictly scoped to current user) ---
+  app.get("/api/usage/summary", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const month = typeof req.query.month === "string" ? req.query.month : undefined;
+    const apiKeyId = typeof req.query.apiKeyId === "string" ? req.query.apiKeyId : "all";
+
+    const report = runtime.store.getUsageSummary({
+      userId: authReq.authUser!.id,
+      month,
+      apiKeyId
+    });
+    const freshUser = runtime.store.getUserById(authReq.authUser!.id);
+    res.json({
+      ok: true,
+      user: freshUser,
+      ...report
+    });
+  });
+
+  app.get("/api/billing/transactions", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const user = runtime.store.getUserById(authReq.authUser!.id);
+    const transactions = runtime.store.getTransactionsForUser(authReq.authUser!.id, 60);
+    res.json({
+      ok: true,
+      user,
+      pricing: runtime.store.getPricingSchedule(),
+      transactions
+    });
+  });
+
+  // --- Gateway Overview & Technical Workbench APIs (Isolated per user) ---
+  app.get("/api/overview", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
     const servers = runtime.pool.getAllServerStatuses();
     const summary = runtime.ledger.getSummary();
+    const user = runtime.store.getUserById(authReq.authUser!.id);
+    const userEvents = runtime.ledger
+      .getRecentEvents(100)
+      .filter((e) => !e.userId || e.userId === authReq.authUser!.id)
+      .slice(0, 20);
+    const userSessions = Array.from(mcpSessions.values()).filter(
+      (s) => s.userId === authReq.authUser!.id
+    ).length;
+
     res.json({
+      user,
       gateway: {
         name: config.gateway.name,
         version: config.gateway.version,
-        defaultMode: options.defaultMode ?? config.gateway.defaultMode,
+        defaultMode: "proxy",
         publicBaseUrl: config.gateway.publicBaseUrl,
-        authRequired: Boolean(process.env.DEMO_API_KEY?.trim()),
+        authRequired: true,
         llmConfigured: Boolean(process.env.LLM_API_KEY?.trim()),
         embedBackend: runtime.router.getEmbedBackend(),
         embedModel: runtime.router.getEmbedModelLabel(),
-        activeMcpSessions: mcpSessions.size,
+        activeMcpSessions: userSessions,
         activePageCursors: runtime.pruner.getActiveCacheCount()
       },
       tokens: summary,
@@ -238,11 +427,11 @@ export async function createHttpGatewayServer(options: {
         readyCount: servers.filter((s) => s.state === "ready").length,
         dormantCount: servers.filter((s) => s.state === "dormant").length
       },
-      recentEvents: runtime.ledger.getRecentEvents(20)
+      recentEvents: userEvents
     });
   });
 
-  app.get("/api/packs", (_req, res) => {
+  app.get("/api/packs", auth.requireUser, (_req, res) => {
     const serverStatuses = runtime.pool.getAllServerStatuses();
     const statusMap = new Map(serverStatuses.map((s) => [s.id, s]));
     const allTools = runtime.pool.getAllTools();
@@ -267,7 +456,7 @@ export async function createHttpGatewayServer(options: {
     });
   });
 
-  app.get("/api/tools", (req, res) => {
+  app.get("/api/tools", auth.requireUser, (req, res) => {
     const domain = typeof req.query.domain === "string" ? req.query.domain : "";
     const serverId = typeof req.query.serverId === "string" ? req.query.serverId : "";
     const keyword = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
@@ -301,7 +490,7 @@ export async function createHttpGatewayServer(options: {
     });
   });
 
-  const handleRouterInspect = async (req: Request, res: Response): Promise<void> => {
+  const handleRouterInspect = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const body = (req.method === "POST" ? req.body : req.query) as Record<string, unknown>;
       let queries: string[] = [];
@@ -372,10 +561,10 @@ export async function createHttpGatewayServer(options: {
     }
   };
 
-  app.get("/api/router/inspect", (req, res) => void handleRouterInspect(req, res));
-  app.post("/api/router/inspect", (req, res) => void handleRouterInspect(req, res));
+  app.get("/api/router/inspect", auth.requireUser, (req, res) => void handleRouterInspect(req as AuthenticatedRequest, res));
+  app.post("/api/router/inspect", auth.requireUser, (req, res) => void handleRouterInspect(req as AuthenticatedRequest, res));
 
-  const handleBenchmarkCompare = (req: Request, res: Response): void => {
+  const handleBenchmarkCompare = (req: AuthenticatedRequest, res: Response): void => {
     const src = (req.method === "POST" ? req.body : req.query) as Record<string, unknown>;
     const toNum = (v: unknown): number | undefined => {
       const n = Number(v);
@@ -391,11 +580,12 @@ export async function createHttpGatewayServer(options: {
     res.json(report);
   };
 
-  app.get("/api/benchmark/compare", handleBenchmarkCompare);
-  app.post("/api/benchmark/compare", handleBenchmarkCompare);
+  app.get("/api/benchmark/compare", auth.requireUser, (req, res) => handleBenchmarkCompare(req as AuthenticatedRequest, res));
+  app.post("/api/benchmark/compare", auth.requireUser, (req, res) => handleBenchmarkCompare(req as AuthenticatedRequest, res));
 
-  app.post("/api/tools/call", async (req, res) => {
+  app.post("/api/tools/call", auth.requireUser, async (req, res) => {
     try {
+      const authReq = req as AuthenticatedRequest;
       const body = (req.body ?? {}) as Record<string, unknown>;
       const toolId = typeof body.tool_id === "string" ? body.tool_id : "";
       const args =
@@ -406,13 +596,20 @@ export async function createHttpGatewayServer(options: {
       const cursor = typeof body.cursor === "string" ? body.cursor : undefined;
 
       const result = await runtime.invokeToolDirect({
-        sessionId: "web-inspector",
+        sessionId: `web-inspector-${authReq.authUser!.id}`,
         mode: "proxy",
         toolId,
         args,
         select,
         cursor,
-        actionType: "call_tool"
+        actionType: "call_tool",
+        channel: "api_tool_call",
+        authContext: {
+          userId: authReq.authUser!.id,
+          username: authReq.authUser!.username,
+          apiKeyId: null,
+          apiKeyName: "Web 控制台直调"
+        }
       });
       res.json(result);
     } catch (err) {
@@ -420,16 +617,24 @@ export async function createHttpGatewayServer(options: {
     }
   });
 
-  app.post("/api/pool/wake/:serverId", async (req, res) => {
-    const { serverId } = req.params;
+  app.post("/api/pool/wake/:serverId", auth.requireUser, async (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const serverId = String(req.params.serverId ?? "");
     if (serverId === "local-echo-mcp") {
       try {
         const result = await runtime.invokeToolDirect({
-          sessionId: "web-pool-wake",
+          sessionId: `web-pool-wake-${authReq.authUser!.id}`,
           mode: "proxy",
           toolId: "echo__ping_service",
-          args: { message: "Judge dashboard on-demand wake probe", repeat: 1, include_process_stats: true },
-          actionType: "call_tool"
+          args: { message: "Dashboard on-demand wake probe", repeat: 1, include_process_stats: true },
+          actionType: "call_tool",
+          channel: "api_tool_call",
+          authContext: {
+            userId: authReq.authUser!.id,
+            username: authReq.authUser!.username,
+            apiKeyId: null,
+            apiKeyName: "Web 工具池探活"
+          }
         });
         res.json({ ok: true, server: runtime.pool.getServerStatus(serverId), result });
         return;
@@ -441,14 +646,15 @@ export async function createHttpGatewayServer(options: {
     res.json({ ok: true, server: runtime.pool.getServerStatus(serverId) });
   });
 
-  app.post("/api/pool/reap/:serverId", async (req, res) => {
-    const { serverId } = req.params;
+  app.post("/api/pool/reap/:serverId", auth.requireUser, async (req, res) => {
+    const serverId = String(req.params.serverId ?? "");
     const reaped = await runtime.pool.reapServer(serverId);
     res.json({ ok: true, reaped, server: runtime.pool.getServerStatus(serverId) });
   });
 
-  app.post("/api/playground/chat", async (req, res) => {
+  app.post("/api/playground/chat", auth.requireUser, async (req, res) => {
     try {
+      const authReq = req as AuthenticatedRequest;
       const body = (req.body ?? {}) as Record<string, unknown>;
       const message = typeof body.message === "string" ? body.message.trim() : "";
       if (!message) {
@@ -461,7 +667,13 @@ export async function createHttpGatewayServer(options: {
         turn: typeof body.turn === "number" ? body.turn : 1,
         domain: typeof body.domain === "string" && body.domain ? (body.domain as OpcDomain) : undefined,
         lastToolId: typeof body.lastToolId === "string" ? body.lastToolId : undefined,
-        selectExpr: typeof body.selectExpr === "string" ? body.selectExpr : undefined
+        selectExpr: typeof body.selectExpr === "string" ? body.selectExpr : undefined,
+        authContext: {
+          userId: authReq.authUser!.id,
+          username: authReq.authUser!.username,
+          apiKeyId: null,
+          apiKeyName: "Web 在线实测台"
+        }
       });
       res.json(response);
     } catch (err) {
@@ -469,8 +681,12 @@ export async function createHttpGatewayServer(options: {
     }
   });
 
-  // Live SSE Telemetry Stream (/api/events)
-  app.get("/api/events", (req, res) => {
+  // Live SSE Telemetry Stream (/api/events) — strictly filtered by user (admin sees all)
+  app.get("/api/events", auth.requireUser, (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const currentUser = authReq.authUser!;
+    const isAdmin = currentUser.role === "admin";
+
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -483,12 +699,26 @@ export async function createHttpGatewayServer(options: {
 
     writeEvent("snapshot", {
       tokens: runtime.ledger.getSummary(),
-      servers: runtime.pool.getAllServerStatuses()
+      user: runtime.store.getUserById(currentUser.id)
+    });
+
+    const offUsage = runtime.store.onUsage((usageRec) => {
+      if (!isAdmin && usageRec.userId !== currentUser.id) {
+        return;
+      }
+      writeEvent("usage", {
+        record: usageRec,
+        user: runtime.store.getUserById(currentUser.id)
+      });
     });
 
     const offLedger = runtime.ledger.onEvent((evt) => {
+      if (!isAdmin && evt.userId && evt.userId !== currentUser.id) {
+        return;
+      }
       writeEvent("ledger", { event: evt, summary: runtime.ledger.getSummary() });
     });
+
     const offPool = runtime.pool.onStateChange((snap) => {
       writeEvent("pool", snap);
     });
@@ -500,13 +730,98 @@ export async function createHttpGatewayServer(options: {
 
     req.on("close", () => {
       clearInterval(heartbeat);
+      offUsage();
       offLedger();
       offPool();
     });
   });
 
   // =========================================================================
-  // 3. Static Frontend Judge Verification Console (dist/public)
+  // 4. Admin-Only Oversight & Team Billing Controls (/api/admin/*)
+  // =========================================================================
+  app.get("/api/admin/overview", auth.requireUser, auth.requireAdmin, (req, res) => {
+    const month = typeof req.query.month === "string" ? req.query.month : undefined;
+    const data = runtime.store.getAdminOverview(month);
+    res.json({
+      ok: true,
+      ...data,
+      activeMcpSessions: mcpSessions.size
+    });
+  });
+
+  app.get("/api/admin/users", auth.requireUser, auth.requireAdmin, (_req, res) => {
+    res.json({
+      ok: true,
+      users: runtime.store.listAllUsers()
+    });
+  });
+
+  app.post("/api/admin/users/:userId/balance", auth.requireUser, auth.requireAdmin, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = String(req.params.userId ?? "");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const deltaYuan = Number(body.deltaYuan);
+      const memo = typeof body.memo === "string" ? body.memo : undefined;
+      const updated = runtime.store.adminAdjustBalance({
+        userId,
+        deltaYuan,
+        operator: authReq.authUser!.username,
+        memo
+      });
+      res.json({ ok: true, user: updated });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.patch("/api/admin/users/:userId/status", auth.requireUser, auth.requireAdmin, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const userId = String(req.params.userId ?? "");
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const status = body.status === "suspended" ? "suspended" : "active";
+      const updated = runtime.store.adminSetUserStatus(userId, status, authReq.authUser!.id);
+      res.json({ ok: true, user: updated });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get("/api/admin/keys", auth.requireUser, auth.requireAdmin, (_req, res) => {
+    res.json({
+      ok: true,
+      keys: runtime.store.listAllApiKeys()
+    });
+  });
+
+  app.delete("/api/admin/keys/:keyId", auth.requireUser, auth.requireAdmin, (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const keyId = String(req.params.keyId ?? "");
+      const revoked = runtime.store.revokeApiKey(keyId, authReq.authUser!.id, true);
+      res.json({ ok: true, apiKey: revoked });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get("/api/admin/usage/logs", auth.requireUser, auth.requireAdmin, (req, res) => {
+    const userId = typeof req.query.userId === "string" && req.query.userId ? req.query.userId : undefined;
+    const toolId = typeof req.query.toolId === "string" && req.query.toolId ? req.query.toolId : undefined;
+    const limit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
+    res.json({
+      ok: true,
+      logs: runtime.store.getAdminLogs({
+        userId,
+        toolId,
+        limit: Number.isFinite(limit) ? limit : 100
+      })
+    });
+  });
+
+  // =========================================================================
+  // 5. Static Frontend Console (dist/public)
   // =========================================================================
   const publicDir = path.join(getProjectRoot(), "dist", "public");
   if (fs.existsSync(publicDir)) {
@@ -521,7 +836,7 @@ export async function createHttpGatewayServer(options: {
   } else {
     app.get("/", (_req, res) => {
       res.status(200).send(
-        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>LiteMCP-Router</title></head><body style="font-family:sans-serif;background:#070b14;color:#e2e8f0;padding:32px"><h1>LiteMCP-Router Gateway Running</h1><p>Frontend bundle not built yet. Run <code>npm run build</code> to compile <code>dist/public</code>.</p><p>MCP Streamable HTTP Endpoint: <code>POST/GET/DELETE /mcp</code></p></body></html>`
+        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>LiteMCP-Router</title></head><body style="font-family:sans-serif;background:#f8fafc;color:#0f172a;padding:32px"><h1>LiteMCP-Router Commercial Gateway Running</h1><p>Frontend bundle not built yet. Run <code>npm run build</code>.</p></body></html>`
       );
     });
   }
@@ -537,7 +852,7 @@ export async function createHttpGatewayServer(options: {
   const addr = httpServer.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
 
-  logger.info("HttpGateway", "LiteMCP-Router HTTP + Streamable MCP server listening", {
+  logger.info("HttpGateway", "LiteMCP-Router Commercial HTTP + Streamable MCP server listening", {
     host,
     port: actualPort,
     mcpUrl: `http://localhost:${actualPort}/mcp`,
@@ -548,6 +863,7 @@ export async function createHttpGatewayServer(options: {
     app,
     httpServer,
     runtime,
+    auth,
     port: actualPort,
     close: async () => {
       for (const entry of mcpSessions.values()) {
