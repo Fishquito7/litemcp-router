@@ -262,14 +262,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
 
           <div className="ds-card p-5">
             <div className="flex items-center justify-between text-xs text-[#adb2b8]">
-              <span>全队累计计费 / 节省</span>
-              <Coins className="h-4 w-4 text-[#f59e0b]" />
+              <span>全队累计节省 Token</span>
+              <Coins className="h-4 w-4 text-[#4ed17e]" />
             </div>
-            <div className="mt-2 text-[26px] font-medium tabular-nums text-[#f9fafb]">
-              ¥{overview.teamStats.totalLifetimeSpentYuan.toFixed(2)}
+            <div className="mt-2 flex items-baseline gap-1.5">
+              <span className="text-[26px] font-medium tabular-nums text-[#f9fafb]">
+                {overview.teamStats.totalLifetimeSavedTokens.toLocaleString()}
+              </span>
+              <span className="text-xs text-[#81858c]">Tokens</span>
             </div>
             <div className="mt-1 text-[11px] text-[#4ed17e] tabular-nums">
-              全队共省 {overview.teamStats.totalLifetimeSavedTokens.toLocaleString()} Tokens
+              本月已压缩 {(overview.monthlySummary.totals.savedTokens ?? 0).toLocaleString()} Tokens
             </div>
           </div>
         </div>
@@ -281,9 +284,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
           <h3 className="text-[14px] font-medium text-[#f9fafb]">
             全队 {month} 每日 API 请求量趋势
           </h3>
-          <span className="text-xs text-[#adb2b8]">
-            本月合计 {overview?.monthlySummary.totals.requests ?? 0} 次 · ¥
-            {(overview?.monthlySummary.totals.costYuan ?? 0).toFixed(4)}
+          <span className="text-xs text-[#adb2b8] tabular-nums">
+            本月合计 {overview?.monthlySummary.totals.requests ?? 0} 次 · 节省{" "}
+            {(overview?.monthlySummary.totals.savedTokens ?? 0).toLocaleString()} Tokens
           </span>
         </div>
         <div className="relative flex h-36 items-end gap-1 border-b border-white/[0.12] px-1 pt-2">
@@ -294,7 +297,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
             return (
               <div
                 key={d.date}
-                title={`${d.date}: ${d.requests} 次请求 · ¥${d.costYuan.toFixed(5)} · ${d.totalTokens} tok`}
+                title={`${d.date}: ${d.requests} 次请求 · 已压缩 ${(d.savedTokens ?? 0).toLocaleString()} tok · 实传 ${d.totalTokens.toLocaleString()} tok`}
                 className="flex h-full flex-1 flex-col items-center justify-end"
               >
                 <div
@@ -600,8 +603,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
                 <th>队员</th>
                 <th>API Key / 通道</th>
                 <th>工具</th>
-                <th className="text-right">Tokens</th>
-                <th className="text-right">计费</th>
+                <th className="text-right">已压缩 Token</th>
+                <th className="text-right">实传 Token</th>
                 <th className="text-right">延迟</th>
                 <th className="text-right">状态</th>
               </tr>
@@ -622,16 +625,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentAdminId, refreshS
                     <td className="font-medium text-[#f9fafb]">{l.username}</td>
                     <td className="text-[#cfd3d6]">{l.apiKeyName}</td>
                     <td className="text-[12px] text-[#679efe]">{l.toolId}</td>
+                    <td
+                      className={`text-right font-medium ${
+                        l.savedTokens > 0 ? "text-[#4ed17e]" : "text-[#81858c]"
+                      }`}
+                    >
+                      {l.savedTokens.toLocaleString()}
+                    </td>
                     <td className="text-right text-[#cfd3d6]">
                       {(l.inputTokens + l.outputTokens).toLocaleString()}
                     </td>
-                    <td className="text-right text-[#cfd3d6]">
-                      ¥{l.costYuan.toFixed(5)}
-                    </td>
-                    <td className="text-right text-[#adb2b8]">{l.latencyMs}ms</td>
-                    <td className="text-right">
+                    <td className="whitespace-nowrap text-right text-[#adb2b8]">{l.latencyMs}ms</td>
+                    <td className="whitespace-nowrap text-right">
                       <span
-                        className={`inline-flex h-[21px] items-center rounded-[10px] px-2 text-[11px] font-medium ${
+                        className={`inline-flex h-[21px] whitespace-nowrap items-center rounded-[10px] px-2.5 text-[11px] font-medium ${
                           l.status === "ok" ? "ds-tag-success" : "ds-tag-warn"
                         }`}
                       >

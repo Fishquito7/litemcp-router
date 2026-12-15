@@ -1,14 +1,20 @@
 import React, { useState } from "react";
-import { ArrowRight, Lock, ShieldCheck, User } from "lucide-react";
+import { ArrowLeft, ArrowRight, Lock, ShieldCheck, User } from "lucide-react";
 import { apiFetch, setAuthToken } from "../lib/api";
 import type { PublicUser } from "../types";
 
 interface AuthPageProps {
+  initialMode?: "login" | "register";
+  onBackToLanding?: () => void;
   onAuthenticated: (user: PublicUser) => void;
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
-  const [mode, setMode] = useState<"login" | "register">("login");
+export const AuthPage: React.FC<AuthPageProps> = ({
+  initialMode = "login",
+  onBackToLanding,
+  onAuthenticated
+}) => {
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
   const [account, setAccount] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -51,7 +57,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#151517] px-4 py-10 text-[#f9fafb]">
+    <div className="relative flex min-h-screen flex-col items-center justify-center bg-[#151517] px-4 py-10 text-[#f9fafb]">
+      {onBackToLanding && (
+        <button
+          type="button"
+          onClick={onBackToLanding}
+          className="ds-btn-outlined absolute left-5 top-5 !h-9 !px-3.5 !text-xs"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          返回项目介绍
+        </button>
+      )}
       {/* DeepSeek Dark Wordmark Header */}
       <div className="mb-8 flex flex-col items-center text-center">
         <div className="flex items-center gap-2">

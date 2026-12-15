@@ -3,6 +3,7 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  Home,
   KeyRound,
   LogOut,
   Menu,
@@ -17,6 +18,7 @@ import { ApiKeysPanel } from "./components/ApiKeysPanel";
 import { AuthPage } from "./components/AuthPage";
 import { BillingPanel } from "./components/BillingPanel";
 import { JudgeConnectModal } from "./components/JudgeConnectModal";
+import { LandingPage } from "./components/LandingPage";
 import { ToolsHubPanel } from "./components/ToolsHubPanel";
 import { UsagePanel } from "./components/UsagePanel";
 import {
@@ -28,8 +30,23 @@ import {
 import type { LedgerEvent, OverviewResponse, PacksResponse, PublicUser } from "./types";
 
 type NavTab = "usage" | "keys" | "billing" | "packs" | "admin";
+type AppView = "landing" | "auth" | "console";
+
+function detectInitialView(): AppView {
+  if (typeof window === "undefined") return "landing";
+  const p = window.location.pathname;
+  if (p.startsWith("/console")) return "console";
+  if (p.startsWith("/login") || p.startsWith("/register")) return "auth";
+  return "landing";
+}
 
 export default function App() {
+  const [view, setView] = useState<AppView>(detectInitialView);
+  const [authInitialMode, setAuthInitialMode] = useState<"login" | "register">(() =>
+    typeof window !== "undefined" && window.location.pathname.startsWith("/register")
+      ? "register"
+      : "login"
+  );
   const [user, setUser] = useState<PublicUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>("usage");
@@ -41,6 +58,39 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
+  const navigateView = useCallback((next: AppView, authMode?: "login" | "register") => {
+    if (authMode) setAuthInitialMode(authMode);
+    setView(next);
+    if (typeof window !== "undefined") {
+      const targetPath =
+        next === "landing"
+          ? "/"
+          : next === "console"
+            ? "/console"
+            : authMode === "register"
+              ? "/register"
+              : "/login";
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ view: next }, "", targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = detectInitialView();
+      setView(next);
+      if (window.location.pathname.startsWith("/register")) {
+        setAuthInitialMode("register");
+      } else if (window.location.pathname.startsWith("/login")) {
+        setAuthInitialMode("login");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   const handleLogout = useCallback(() => {
     setAuthToken(null);
     setUser(null);
@@ -48,7 +98,8 @@ export default function App() {
     setPacks(null);
     setEvents([]);
     setActiveTab("usage");
-  }, []);
+    navigateView("landing");
+  }, [navigateView]);
 
   useEffect(() => {
     setUnauthorizedHandler(handleLogout);
@@ -138,12 +189,32 @@ export default function App() {
     );
   }
 
-  if (!user) {
+  if (view === "landing") {
+    return (
+      <LandingPage
+        user={user}
+        onEnterConsole={() => {
+          if (user) {
+            navigateView("console");
+          } else {
+            navigateView("auth", "login");
+          }
+        }}
+        onOpenAuth={(mode) => navigateView("auth", mode)}
+      />
+    );
+  }
+
+  if (!user || view === "auth") {
     return (
       <AuthPage
+        key={authInitialMode}
+        initialMode={authInitialMode}
+        onBackToLanding={() => navigateView("landing")}
         onAuthenticated={(u) => {
           setUser(u);
           setActiveTab("usage");
+          navigateView("console");
         }}
       />
     );
@@ -173,13 +244,14 @@ export default function App() {
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col bg-[#1b1b1c] p-3 text-[#cfd3d6]">
-      {/* Brand Header — mirroring `deepseek [开放平台]` */}
+      {/* Brand Header — clicking opens top-level Project Intro page */}
       <div className="mb-5 flex items-center justify-between px-3 pt-2.5">
         <button
           onClick={() => {
-            setActiveTab("usage");
+            navigateView("landing");
             setMobileMenuOpen(false);
           }}
+          title="返回项目介绍页"
           className="flex items-center gap-1.5 text-left focus:outline-none"
         >
           <span className="text-[20px] font-bold tracking-tight text-[#f9fafb]">litemcp</span>
@@ -222,6 +294,17 @@ export default function App() {
 
         {/* Bottom Utility Links — mirroring DeepSeek `接口文档 / 产品定价` */}
         <div className="mt-4 flex flex-col gap-[2px] pb-2">
+          <button
+            onClick={() => {
+              navigateView("landing");
+              setMobileMenuOpen(false);
+            }}
+            className="flex h-[40px] w-full items-center gap-2.5 rounded-[14px] px-4 text-[14px] text-[#cfd3d6] transition-colors hover:bg-[#2c2c2e] hover:text-[#f9fafb]"
+          >
+            <Home className="h-[17px] w-[17px] shrink-0 text-[#81858c]" />
+            <span className="truncate">项目介绍首页</span>
+          </button>
+
           <button
             onClick={() => {
               setConnectOpen(true);

@@ -244,6 +244,8 @@ function openOAuthLoadingPopup(): Window | null {
   return popup;
 }
 
+const DEMO_UPLOAD_LOCKED = true;
+
 export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   packs,
   onRefresh,
@@ -1137,7 +1139,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             className="ds-btn-outlined"
           >
             <Upload className="h-4 w-4" />
-            上传 MCP 包
+            <span>上传 MCP 包</span>
+            {DEMO_UPLOAD_LOCKED && (
+              <span className="rounded-[5px] bg-[#27241f] px-1.5 py-[1px] text-[11px] font-medium text-[#f7ad31]">
+                仅演示
+              </span>
+            )}
           </button>
           <button onClick={() => openCreateModal()} className="ds-btn-primary">
             <Globe className="h-4 w-4" />
@@ -1222,9 +1229,15 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           >
             <FolderArchive className="h-4 w-4" />
             <span>上传 MCP 包到 Profile</span>
-            <span className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[12px] tabular-nums text-[#cfd3d6]">
-              {profile?.packages.length ?? 0}
-            </span>
+            {DEMO_UPLOAD_LOCKED ? (
+              <span className="rounded-[5px] bg-[#27241f] px-1.5 py-[1px] text-[11px] font-medium text-[#f7ad31]">
+                仅演示
+              </span>
+            ) : (
+              <span className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[12px] tabular-nums text-[#cfd3d6]">
+                {profile?.packages.length ?? 0}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setActiveSubTab("builtin")}
@@ -1733,61 +1746,113 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* TAB 1B: Upload MCP Package into Isolated User Profile (Linux)     */}
+      {/* TAB 1B: Upload MCP Package into Isolated User Profile (Demo Lock) */}
       {/* ================================================================= */}
       {activeSubTab === "packages" && (
         <div className="space-y-4">
+          {DEMO_UPLOAD_LOCKED && (
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#27241f] px-5 py-4 ring-1 ring-[#f7ad31]/30">
+              <div className="flex items-start gap-3">
+                <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#f7ad31]" />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14px] font-semibold text-[#f9fafb]">
+                      本地 MCP 包上传入口已封禁（仅作演示）
+                    </span>
+                    <span className="ds-tag-warn rounded-[5px] px-2 py-0.5 text-[11px] font-medium">
+                      公网演示保护
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-[#cfd3d6]">
+                    当前处于项目演示与评审阶段，为保障演示主机环境安全，暂不开放任意本地代码包上传与子进程运行；下方界面仅展示个人独立
+                    Profile 沙箱托管能力。如需立即体验真实托管、OAuth 2.1 认证与语义路由，请直接使用{" "}
+                    <strong className="text-[#f9fafb]">HTTP MCP 托管</strong>（完全正常可用）。
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => openCreateModal()}
+                className="ds-btn-primary shrink-0"
+              >
+                <Globe className="h-4 w-4" />
+                改用添加 HTTP MCP
+              </button>
+            </div>
+          )}
+
           {/* Drag-and-Drop Package Uploader */}
           <div
             onDragOver={(e) => {
+              if (DEMO_UPLOAD_LOCKED) return;
               e.preventDefault();
               setDragOver(true);
             }}
-            onDragLeave={() => setDragOver(false)}
+            onDragLeave={() => {
+              if (DEMO_UPLOAD_LOCKED) return;
+              setDragOver(false);
+            }}
             onDrop={(e) => {
+              if (DEMO_UPLOAD_LOCKED) return;
               e.preventDefault();
               setDragOver(false);
               const f = e.dataTransfer.files?.[0];
               if (f) void handleUploadPackageFile(f);
             }}
             className={`rounded-2xl border-2 border-dashed p-8 text-center transition ${
-              dragOver
-                ? "border-[#679efe] bg-[#34415b]/40"
-                : "border-white/[0.14] bg-[#232324] hover:border-white/[0.28]"
+              DEMO_UPLOAD_LOCKED
+                ? "cursor-not-allowed border-white/[0.1] bg-[#232324]/70 opacity-75"
+                : dragOver
+                  ? "border-[#679efe] bg-[#34415b]/40"
+                  : "border-white/[0.14] bg-[#232324] hover:border-white/[0.28]"
             }`}
           >
-            <div className="ds-tag-info mx-auto flex h-12 w-12 items-center justify-center rounded-2xl">
-              <Upload className="h-6 w-6" />
+            <div
+              className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ${
+                DEMO_UPLOAD_LOCKED ? "ds-tag-warn" : "ds-tag-info"
+              }`}
+            >
+              {DEMO_UPLOAD_LOCKED ? <Lock className="h-6 w-6" /> : <Upload className="h-6 w-6" />}
             </div>
             <h3 className="mt-3 text-base font-semibold text-[#f9fafb]">
-              上传您的 MCP 服务包到独立 Profile 沙箱
+              {DEMO_UPLOAD_LOCKED
+                ? "上传 MCP 服务包到独立 Profile 沙箱（仅作演示）"
+                : "上传您的 MCP 服务包到独立 Profile 沙箱"}
             </h3>
             <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-[#adb2b8]">
-              支持 <code className="ds-inline-code">.zip</code>、
+              正式版支持 <code className="ds-inline-code">.zip</code>、
               <code className="ds-inline-code">.tar.gz / .tgz</code> 压缩包（含 Node.js / Python MCP 项目）或单文件{" "}
               <code className="ds-inline-code">.js / .mjs / .py</code> 脚本（流式直写磁盘，单包最大{" "}
-              <strong className="text-[#f9fafb]">300 MB</strong>，自动跳过{" "}
-              <code className="ds-inline-code">.git</code>）。建议打包前剔除{" "}
-              <code className="ds-inline-code">node_modules / .venv</code>，上传后支持一键「沙箱安装依赖」。
+              <strong className="text-[#f9fafb]">300 MB</strong>），并自动隔离目录与环境变量。
             </p>
             <div className="mt-5 flex justify-center">
-              <label className="ds-btn-primary cursor-pointer !px-5">
-                <Upload className="h-4 w-4" />
-                {uploadingPkg
-                  ? `正在流式上传并安全解压 ${uploadingLabel}…`
-                  : "选择文件上传（或拖拽到此处）"}
-                <input
-                  type="file"
-                  disabled={uploadingPkg}
-                  accept=".zip,.tgz,.tar.gz,.tar,.js,.mjs,.cjs,.py"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleUploadPackageFile(f);
-                    e.target.value = "";
-                  }}
-                />
-              </label>
+              {DEMO_UPLOAD_LOCKED ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex h-[38px] cursor-not-allowed items-center gap-2 rounded-full bg-[#353638] px-5 text-[13.5px] font-medium text-[#81858c]"
+                >
+                  <Lock className="h-4 w-4" />
+                  演示阶段已锁定上传 · 仅作展示
+                </button>
+              ) : (
+                <label className="ds-btn-primary cursor-pointer !px-5">
+                  <Upload className="h-4 w-4" />
+                  {uploadingPkg
+                    ? `正在流式上传并安全解压 ${uploadingLabel}…`
+                    : "选择文件上传（或拖拽到此处）"}
+                  <input
+                    type="file"
+                    disabled={uploadingPkg}
+                    accept=".zip,.tgz,.tar.gz,.tar,.js,.mjs,.cjs,.py"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadPackageFile(f);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              )}
             </div>
           </div>
 
@@ -1972,42 +2037,51 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {(pkg.hasPackageJson || pkg.hasRequirementsTxt) && (
-                          <button
-                            onClick={() => void handleInstallPackageDeps(pkg)}
-                            disabled={busyId !== null}
-                            className="ds-btn-ghost text-[#f7ad31]"
-                          >
-                            <Wrench className="h-3.5 w-3.5" />
-                            {busyId === `install:${pkg.id}` ? "安装中…" : "沙箱安装依赖"}
-                          </button>
+                        {DEMO_UPLOAD_LOCKED ? (
+                          <span className="ds-tag-warn inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[11px] font-medium">
+                            <Lock className="h-3 w-3" />
+                            演示只读
+                          </span>
+                        ) : (
+                          <>
+                            {(pkg.hasPackageJson || pkg.hasRequirementsTxt) && (
+                              <button
+                                onClick={() => void handleInstallPackageDeps(pkg)}
+                                disabled={busyId !== null}
+                                className="ds-btn-ghost text-[#f7ad31]"
+                              >
+                                <Wrench className="h-3.5 w-3.5" />
+                                {busyId === `install:${pkg.id}` ? "安装中…" : "沙箱安装依赖"}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                setMountingPkg(pkg);
+                                setMountForm({
+                                  name: pkg.suggestedName,
+                                  slug: pkg.suggestedSlug,
+                                  command: pkg.suggestedCommand,
+                                  argsText: pkg.suggestedArgs.join("\n"),
+                                  domain: "dev",
+                                  envText: ""
+                                });
+                              }}
+                              disabled={busyId !== null}
+                              className="ds-btn-primary !h-8 !px-3.5 !text-xs"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              挂载到 Profile
+                            </button>
+                            <button
+                              onClick={() => void handleDeletePackage(pkg)}
+                              disabled={busyId !== null}
+                              title="删除包"
+                              className="ds-btn-ghost !px-2 text-[#cfd3d6] hover:!border-[#f25a5a]/40 hover:!bg-[#f25a5a]/15 hover:!text-[#f25a5a]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
-                        <button
-                          onClick={() => {
-                            setMountingPkg(pkg);
-                            setMountForm({
-                              name: pkg.suggestedName,
-                              slug: pkg.suggestedSlug,
-                              command: pkg.suggestedCommand,
-                              argsText: pkg.suggestedArgs.join("\n"),
-                              domain: "dev",
-                              envText: ""
-                            });
-                          }}
-                          disabled={busyId !== null}
-                          className="ds-btn-primary !h-8 !px-3.5 !text-xs"
-                        >
-                          <Play className="h-3.5 w-3.5" />
-                          挂载到 Profile
-                        </button>
-                        <button
-                          onClick={() => void handleDeletePackage(pkg)}
-                          disabled={busyId !== null}
-                          title="删除包"
-                          className="ds-btn-ghost !px-2 text-[#cfd3d6] hover:!border-[#f25a5a]/40 hover:!bg-[#f25a5a]/15 hover:!text-[#f25a5a]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
                       </div>
                     </div>
                   </div>

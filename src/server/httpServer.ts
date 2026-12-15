@@ -900,7 +900,17 @@ export async function createHttpGatewayServer(options: {
     }
   });
 
+  const isDemoUploadLocked = () =>
+    process.env.DEMO_LOCK_UPLOAD === "true" || process.env.DEMO_LOCK_UPLOAD === "1";
+
   app.post("/api/profile/packages/upload", auth.requireUser, async (req, res) => {
+    if (isDemoUploadLocked()) {
+      res.status(403).json({
+        ok: false,
+        error: "当前处于演示阶段，本地 MCP 包上传入口已封禁（仅作演示）。请使用 HTTP MCP 托管接入。"
+      });
+      return;
+    }
     const authReq = req as AuthenticatedRequest;
     const uid = authReq.authUser!.id;
     const rawHeaderName = req.header("x-file-name") || String(req.query.filename || "mcp-package.zip");
@@ -1003,6 +1013,13 @@ export async function createHttpGatewayServer(options: {
   });
 
   app.post("/api/profile/packages/:pkgId/install", auth.requireUser, async (req, res) => {
+    if (isDemoUploadLocked()) {
+      res.status(403).json({
+        ok: false,
+        error: "当前处于演示阶段，沙箱安装依赖入口已封禁（仅作演示）。请使用 HTTP MCP 托管接入。"
+      });
+      return;
+    }
     try {
       const authReq = req as AuthenticatedRequest;
       const uid = authReq.authUser!.id;
@@ -1019,6 +1036,13 @@ export async function createHttpGatewayServer(options: {
   });
 
   app.post("/api/profile/packages/:pkgId/mount", auth.requireUser, async (req, res) => {
+    if (isDemoUploadLocked()) {
+      res.status(403).json({
+        ok: false,
+        error: "当前处于演示阶段，本地包挂载入口已封禁（仅作演示）。请使用 HTTP MCP 托管接入。"
+      });
+      return;
+    }
     try {
       const authReq = req as AuthenticatedRequest;
       const uid = authReq.authUser!.id;
