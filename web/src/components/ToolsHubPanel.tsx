@@ -19,12 +19,10 @@ import {
   Package,
   Play,
   Plus,
-  Power,
   PowerOff,
   RefreshCw,
   Search,
   Server,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -1079,68 +1077,6 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   };
 
   // Built-in catalog handlers
-  const handleWakeBuiltin = async (serverId: string) => {
-    setBusyId(`wake:${serverId}`);
-    setNotice(null);
-    try {
-      const json = await apiFetch<{ server?: ServerStatusSnapshot }>(`/api/pool/wake/${serverId}`, {
-        method: "POST"
-      });
-      if (json.server?.pid) {
-        setNotice({
-          type: "success",
-          text: `真实子进程 ${serverId} 已按需懒唤醒！OS PID = ${json.server.pid}，冷启动耗时 ${json.server.wakeLatencyMs}ms。`
-        });
-      }
-      onRefresh();
-    } catch (err) {
-      setNotice({
-        type: "error",
-        text: `唤醒失败：${err instanceof Error ? err.message : String(err)}`
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleInvalidAjvTest = async () => {
-    setBusyId("ajv-test");
-    setNotice(null);
-    try {
-      const json = await apiFetch<{ latencyMs: number; text: string }>("/api/tools/call", {
-        method: "POST",
-        body: JSON.stringify({
-          tool_id: "echo__ping_service",
-          args: { message: 12345, repeat: "not-an-integer" }
-        })
-      });
-      setNotice({
-        type: "info",
-        text: `Ajv 本地免费拦截成功（${json.latencyMs}ms，¥0.00，未唤醒子进程）：${
-          String(json.text).split("\n")[1] ?? json.text
-        }`
-      });
-      onRefresh();
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleReapBuiltin = async (serverId: string) => {
-    setBusyId(`reap-builtin:${serverId}`);
-    setNotice(null);
-    try {
-      await apiFetch(`/api/pool/reap/${serverId}`, { method: "POST" });
-      setNotice({
-        type: "info",
-        text: `已回收 ${serverId} 子进程，当前回归 Dormant 休眠态（0 MB 常驻内存）。`
-      });
-      onRefresh();
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const toggleExpandBuiltin = async (srv: ServerStatusSnapshot) => {
     if (expandedBuiltinServer === srv.id) {
       setExpandedBuiltinServer(null);
@@ -1222,11 +1158,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               <span className="ds-tag-success inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[11px] font-medium">
                 {profile.isolationLevel === "linux_bwrap_namespace"
                   ? "Linux Namespace (bwrap) 强隔离"
-                  : `Profile 沙箱隔离 (${profile.platform})`}
+                  : "Profile 沙箱隔离"}
               </span>
               <span className="inline-flex items-center gap-1.5 text-[#cfd3d6]">
                 <Crown className="h-3.5 w-3.5 text-[#f59e0b]" />
-                工具配额：{profile.toolQuota.mountedToolsCount} /{" "}
+                工具数：{profile.toolQuota.mountedToolsCount} /{" "}
                 {profile.toolQuota.maxMountedTools ?? "不限"}
                 {profile.toolQuota.planId === "starter" && (
                   <button
@@ -1259,43 +1195,64 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
         </div>
       )}
 
-      {/* Sub-Navigation Tabs — DeepSeek .ds-segmented */}
+      {/* Sub-Navigation Tabs — enlarged segmented tabs with highlighted Built-in Demo Library */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="ds-segmented">
+        <div className="inline-flex flex-wrap items-center gap-1.5 rounded-[14px] bg-[#232324] p-1.5 ring-1 ring-white/[0.06]">
           <button
             onClick={() => setActiveSubTab("custom")}
-            className={`ds-segmented-btn ${
-              activeSubTab === "custom" ? "ds-segmented-btn--active" : ""
+            className={`inline-flex items-center gap-2 rounded-[10px] px-4 py-2.5 text-[14px] font-medium transition-all ${
+              activeSubTab === "custom"
+                ? "bg-[#353638] text-[#f9fafb] shadow-sm"
+                : "text-[#adb2b8] hover:bg-white/[0.06] hover:text-[#f9fafb]"
             }`}
           >
-            <Lock className="h-3.5 w-3.5" />
-            已挂载 MCP
-            <span className="rounded-full bg-white/[0.1] px-1.5 text-[11px] text-[#cfd3d6]">
+            <Lock className="h-4 w-4" />
+            <span>已挂载 MCP</span>
+            <span className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[12px] tabular-nums text-[#cfd3d6]">
               {customServers.length}
             </span>
           </button>
           <button
             onClick={() => setActiveSubTab("packages")}
-            className={`ds-segmented-btn ${
-              activeSubTab === "packages" ? "ds-segmented-btn--active" : ""
+            className={`inline-flex items-center gap-2 rounded-[10px] px-4 py-2.5 text-[14px] font-medium transition-all ${
+              activeSubTab === "packages"
+                ? "bg-[#353638] text-[#f9fafb] shadow-sm"
+                : "text-[#adb2b8] hover:bg-white/[0.06] hover:text-[#f9fafb]"
             }`}
           >
-            <FolderArchive className="h-3.5 w-3.5" />
-            上传 MCP 包到 Profile
-            <span className="rounded-full bg-white/[0.1] px-1.5 text-[11px] text-[#cfd3d6]">
+            <FolderArchive className="h-4 w-4" />
+            <span>上传 MCP 包到 Profile</span>
+            <span className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[12px] tabular-nums text-[#cfd3d6]">
               {profile?.packages.length ?? 0}
             </span>
           </button>
           <button
             onClick={() => setActiveSubTab("builtin")}
-            className={`ds-segmented-btn ${
-              activeSubTab === "builtin" ? "ds-segmented-btn--active" : ""
+            className={`inline-flex items-center gap-2 rounded-[10px] px-4 py-2.5 text-[14px] font-medium transition-all ${
+              activeSubTab === "builtin"
+                ? "bg-[#1d4ed8] text-[#ffffff] shadow-sm ring-1 ring-[#60b3fe]/60"
+                : "bg-[#34415b]/55 text-[#93c5fd] ring-1 ring-[#679efe]/35 hover:bg-[#34415b]/85 hover:text-[#dbeafe]"
             }`}
           >
-            <Server className="h-3.5 w-3.5" />
-            内置演示库
-            <span className="rounded-full bg-white/[0.1] px-1.5 text-[11px] text-[#cfd3d6]">
+            <Sparkles className="h-4 w-4 shrink-0 text-[#60b3fe]" />
+            <span>内置演示库</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[12px] font-semibold tabular-nums ${
+                activeSubTab === "builtin"
+                  ? "bg-white/20 text-white"
+                  : "bg-[#0c70f3]/30 text-[#bfdbfe]"
+              }`}
+            >
               {packs?.totalTools ?? 0}
+            </span>
+            <span
+              className={`rounded-[5px] px-1.5 py-[1px] text-[11px] font-semibold ${
+                activeSubTab === "builtin"
+                  ? "bg-white/20 text-white"
+                  : "bg-[#f59e0b]/20 text-[#f7ad31]"
+              }`}
+            >
+              免配置
             </span>
           </button>
         </div>
@@ -2067,7 +2024,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       {activeSubTab === "builtin" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative min-w-[240px] max-w-md flex-1">
+            <div className="relative min-w-[260px] max-w-md flex-1">
               <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-[#81858c]" />
               <input
                 type="text"
@@ -2076,33 +2033,6 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                 placeholder="搜索内置工具套件或 MCP 服务名称…"
                 className="ds-input !rounded-full py-2 pl-10 pr-4 text-xs"
               />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => void handleInvalidAjvTest()}
-                disabled={busyId !== null}
-                className="ds-btn-outlined !h-8 !px-3.5 !text-xs text-[#f7ad31]"
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                测试 Ajv 免费拦截
-              </button>
-              <button
-                onClick={() => void handleWakeBuiltin("local-echo-mcp")}
-                disabled={busyId !== null}
-                className="ds-btn-primary !h-8 !px-3.5 !text-xs"
-              >
-                <Power className="h-3.5 w-3.5" />
-                唤醒本地示例进程
-              </button>
-              <button
-                onClick={() => void handleReapBuiltin("local-echo-mcp")}
-                disabled={busyId !== null}
-                className="ds-btn-outlined !h-8 !px-3.5 !text-xs"
-              >
-                <PowerOff className="h-3.5 w-3.5" />
-                回收休眠
-              </button>
             </div>
           </div>
 

@@ -142,7 +142,7 @@ export class SchemaDistiller {
       totalRegistered,
       latencyMs,
       backendLabel,
-      minConfidenceThreshold = 0.35,
+      minConfidenceThreshold = 0.1,
       topRawConfidence = 0
     } = options;
 

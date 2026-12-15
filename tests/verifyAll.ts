@@ -575,7 +575,7 @@ async function main(): Promise<void> {
       }
       assert.ok(enRecall3 >= 90, `Expected English Recall@3 >= 90%, got ${enRecall3.toFixed(1)}%`);
 
-      // 7C. Low-confidence (< 0.35) out-of-domain queries (Zh + En) MUST return 0 tools
+      // 7C. Low-confidence (< 0.1) out-of-domain queries (Zh + En) MUST return 0 tools
       const negativeQueries = [
         "今天晚饭吃红烧肉还是糖醋排骨",
         "给我讲一个冷笑话",
@@ -597,11 +597,11 @@ async function main(): Promise<void> {
         assert.equal(
           negRes.candidates.length,
           0,
-          `Irrelevant query "${negQ}" should return 0 tools (<0.35), got ${negRes.candidates.map((c) => `${c.toolId}:${c.confidence}`).join(", ")}`
+          `Irrelevant query "${negQ}" should return 0 tools (<0.1), got ${negRes.candidates.map((c) => `${c.toolId}:${c.confidence}`).join(", ")}`
         );
         assert.ok(
-          negRes.topRawConfidence < 0.35,
-          `Expected topRawConfidence < 0.35 for "${negQ}", got ${negRes.topRawConfidence}`
+          negRes.topRawConfidence < 0.1,
+          `Expected topRawConfidence < 0.1 for "${negQ}", got ${negRes.topRawConfidence}`
         );
         assert.ok(
           negRes.renderedBlock.includes("Matched 0 tools"),
@@ -610,7 +610,7 @@ async function main(): Promise<void> {
         rejectedCount += 1;
       }
 
-      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} (${httpHandle.runtime.router.getEmbedModelLabel()}) | ZH=${n} (R@1=${recall1.toFixed(1)}%, R@3=${recall3.toFixed(1)}%) | EN=${englishBenchmark.length} (R@3=${enRecall3.toFixed(1)}%) | Avg Latency=${avgLatencyMs.toFixed(2)}ms | Low-Conf(<0.35) Rejected=${rejectedCount}/${negativeQueries.length}`;
+      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} (${httpHandle.runtime.router.getEmbedModelLabel()}) | ZH=${n} (R@1=${recall1.toFixed(1)}%, R@3=${recall3.toFixed(1)}%) | EN=${englishBenchmark.length} (R@3=${enRecall3.toFixed(1)}%) | Avg Latency=${avgLatencyMs.toFixed(2)}ms | Low-Conf(<0.1) Rejected=${rejectedCount}/${negativeQueries.length}`;
     });
 
     // -----------------------------------------------------------------------
@@ -655,12 +655,12 @@ async function main(): Promise<void> {
       };
       assert.ok(insp.candidates.length >= 1, `Expected >= 1 relevant candidate, got ${insp.candidates.length}`);
       assert.ok(
-        insp.candidates.every((c) => c.confidence >= 0.35),
-        "Every returned candidate on /api/router/inspect must meet confidence >= 0.35"
+        insp.candidates.every((c) => c.confidence >= 0.1),
+        "Every returned candidate on /api/router/inspect must meet confidence >= 0.1"
       );
       assert.ok(insp.topToolSchemaComparison && insp.topToolSchemaComparison.compressionPct >= 70);
 
-      // Verify /api/router/inspect returns 0 tools for an out-of-domain query (< 0.35)
+      // Verify /api/router/inspect returns 0 tools for an out-of-domain query (< 0.1)
       const negInspRes = await fetch(`${baseUrl}/api/router/inspect`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
@@ -673,7 +673,7 @@ async function main(): Promise<void> {
         topToolSchemaComparison: unknown;
       };
       assert.equal(negInsp.candidates.length, 0, "Irrelevant /api/router/inspect query must return 0 candidates");
-      assert.ok(negInsp.topRawConfidence < 0.35);
+      assert.ok(negInsp.topRawConfidence < 0.1);
       assert.equal(negInsp.topToolSchemaComparison, null);
 
       const chatRes = await fetch(`${baseUrl}/api/playground/chat`, {

@@ -844,7 +844,7 @@ export async function createHttpGatewayServer(options: {
     const servers = runtime.store.listCustomServersForUser(userId);
     const mountedToolsCount = runtime.store.getMountedToolCountForUser(userId);
     const planId = user?.subscription?.planId ?? "starter";
-    const maxMountedTools = user?.subscription?.maxMountedTools ?? 50;
+    const maxMountedTools = user?.subscription ? user.subscription.maxMountedTools : 50;
 
     const packages = runtime.profiles.listPackages(userId).map((pkg) => ({
       ...pkg,

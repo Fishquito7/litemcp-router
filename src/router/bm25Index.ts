@@ -22,6 +22,18 @@ export function tokenizeBilingual(text: string): string[] {
   if (!text) return [];
   const tokens: string[] = [];
 
+  // 0. Preserve intact lowercase forms of camelCase / PascalCase identifiers (e.g. "DeepWiki" -> "deepwiki")
+  const compoundTokens: string[] = [];
+  const camelMatches = text.match(/[A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*/g);
+  if (camelMatches) {
+    for (const m of camelMatches) {
+      const lower = m.toLowerCase();
+      if (lower.length >= 3 && !STOP_WORDS.has(lower)) {
+        compoundTokens.push(lower);
+      }
+    }
+  }
+
   // 1. Expand camelCase & snake_case / double-underscore identifiers
   const normalized = text
     .replace(/__/g, " ")
@@ -45,6 +57,12 @@ export function tokenizeBilingual(text: string): string[] {
           tokens.push(bg);
         }
       }
+    }
+  }
+
+  for (const ct of compoundTokens) {
+    if (!tokens.includes(ct)) {
+      tokens.push(ct);
     }
   }
 

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { ArrowRight, KeyRound, Lock, Mail, ShieldCheck, User } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowRight, Lock, ShieldCheck, User } from "lucide-react";
 import { apiFetch, setAuthToken } from "../lib/api";
 import type { PublicUser } from "../types";
 
@@ -10,22 +10,9 @@ interface AuthPageProps {
 export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [account, setAccount] = useState("");
-  const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [inviteCode, setInviteCode] = useState("");
-  const [inviteRequired, setInviteRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void fetch("/api/health")
-      .then((r) => r.json())
-      .then((d: { inviteCodeRequired?: boolean }) => {
-        setInviteRequired(Boolean(d.inviteCodeRequired));
-      })
-      .catch(() => {});
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,10 +36,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
             method: "POST",
             body: JSON.stringify({
               username: account.trim(),
-              email: email.trim() || undefined,
-              displayName: displayName.trim() || undefined,
-              password,
-              inviteCode: inviteCode.trim() || undefined
+              password
             })
           }
         );
@@ -77,7 +61,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
           </span>
         </div>
         <p className="mt-2.5 text-[13px] text-[#adb2b8]">
-          双栈语义 MCP 路由网关 · 多租户 Profile 工具托管与订阅计费平台
+          双栈语义 MCP 路由网关 · 多租户 Profile 工具托管平台
         </p>
       </div>
 
@@ -114,7 +98,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
-              {mode === "login" ? "用户名或邮箱" : "用户名（3~32 位字母/数字/下划线）"}
+              {mode === "login" ? "账号" : "账号（3~32 位字母、数字、下划线或点号）"}
             </label>
             <div className="relative">
               <User className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#81858c]" />
@@ -123,64 +107,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
                 required
                 value={account}
                 onChange={(e) => setAccount(e.target.value)}
-                placeholder={mode === "login" ? "输入用户名或邮箱" : "例如：alice_dev"}
+                placeholder={mode === "login" ? "输入账号" : "例如：alice_dev"}
                 className="ds-input !bg-[#1b1b1c] py-2.5 pl-10 pr-3.5 text-sm"
               />
             </div>
           </div>
-
-          {mode === "register" && (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
-                    昵称（可选）
-                  </label>
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="队员姓名"
-                    className="ds-input !bg-[#1b1b1c] px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
-                    邮箱（可选）
-                  </label>
-                  <div className="relative">
-                    <Mail className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#81858c]" />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@company.cn"
-                      className="ds-input !bg-[#1b1b1c] py-2.5 pl-9 pr-3 text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {inviteRequired && (
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
-                    团队测试邀请码
-                  </label>
-                  <div className="relative">
-                    <KeyRound className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#81858c]" />
-                    <input
-                      type="text"
-                      required
-                      value={inviteCode}
-                      onChange={(e) => setInviteCode(e.target.value)}
-                      placeholder="请联系管理员获取邀请码"
-                      className="ds-input !bg-[#1b1b1c] py-2.5 pl-10 pr-3.5 text-sm"
-                    />
-                  </div>
-                </div>
-              )}
-            </>
-          )}
 
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">密码</label>
@@ -208,11 +139,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
             disabled={submitting}
             className="ds-btn-primary !h-[42px] w-full !text-sm"
           >
-            {submitting
-              ? "处理中…"
-              : mode === "login"
-                ? "登录控制台"
-                : "注册并领取 ¥20.00 体验金"}
+            {submitting ? "处理中…" : mode === "login" ? "登录控制台" : "立即注册"}
             <ArrowRight className="h-4 w-4" />
           </button>
         </form>

@@ -42,6 +42,129 @@ interface UserRouterOverlay {
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
 
+const GENERIC_NAMESPACE_WORDS = new Set([
+  "mcp", "local", "server", "servers", "tool", "tools", "api", "service", "services",
+  "client", "app", "custom", "http", "https", "stdio", "sse", "dev", "prod", "test",
+  "my", "cloud", "live", "shop", "video", "farm", "ip", "echo", "ticket", "finance",
+  "vision", "note", "file", "data", "read", "write", "list", "search", "query", "get",
+  "set", "run", "ask", "call", "open", "close", "auto", "web", "net", "ops", "bot",
+  "ai", "pro", "v1", "v2", "main", "core", "hub", "kit", "sdk", "cli", "use"
+]);
+
+interface NormalizedQueryIds {
+  rawLower: string;
+  compact: string;
+  compactNoMcp: string;
+  latinTokens: Set<string>;
+  isConciseQuery: boolean;
+}
+
+function normalizeQueryIdentifiers(query: string): NormalizedQueryIds {
+  const rawLower = query.trim().toLowerCase();
+  const latinMatches = rawLower.match(/[a-z0-9]+/g) ?? [];
+  const latinTokens = new Set<string>();
+  for (const tok of latinMatches) {
+    if (tok.length >= 2) latinTokens.add(tok);
+    // Also support "mcpdeepwiki" / "deepwikimcp"
+    if (tok.startsWith("mcp") && tok.length >= 6) {
+      latinTokens.add(tok.slice(3));
+    }
+    if (tok.endsWith("mcp") && tok.length >= 6) {
+      latinTokens.add(tok.slice(0, -3));
+    }
+  }
+  const compact = latinMatches.join("");
+  let compactNoMcp = compact;
+  if (compactNoMcp.startsWith("mcp") && compactNoMcp.length >= 6) {
+    compactNoMcp = compactNoMcp.slice(3);
+  } else if (compactNoMcp.endsWith("mcp") && compactNoMcp.length >= 6) {
+    compactNoMcp = compactNoMcp.slice(0, -3);
+  }
+  const cjkChars = rawLower.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
+  const isConciseQuery = latinMatches.length <= 2 && cjkChars <= 4;
+
+  return { rawLower, compact, compactNoMcp, latinTokens, isConciseQuery };
+}
+
+function computeDirectIdentifierMatch(q: NormalizedQueryIds, tool: ToolDefinition): number {
+  if (!q.rawLower) return 0;
+
+  const toolIdLower = tool.toolId.toLowerCase();
+  const origLower = tool.originalName.toLowerCase();
+
+  // Tier A: Exact toolId or exact original tool name match
+  if (
+    q.rawLower === toolIdLower ||
+    q.rawLower.includes(toolIdLower) ||
+    (origLower.length >= 4 && q.rawLower === origLower) ||
+    (origLower.length >= 6 && origLower.includes("_") && q.rawLower.includes(origLower))
+  ) {
+    return 0.92;
+  }
+
+  // Tier B: MCP server namespace / slug / display name match (e.g. "deepwiki", "DeepWiki", "mcpdeepwiki", "rea")
+  const prefixLower = toolIdLower.includes("__") ? toolIdLower.split("__")[0] : "";
+  const specificAliases = new Set<string>();
+  const genericAliases = new Set<string>();
+
+  const registerAlias = (raw: string | undefined, allowShortPrimary: boolean) => {
+    if (!raw) return;
+    const lower = raw.trim().toLowerCase();
+    if (!lower) return;
+    const compact = lower.replace(/[^a-z0-9]+/g, "");
+    if (compact.length >= 3) {
+      if (GENERIC_NAMESPACE_WORDS.has(compact)) {
+        genericAliases.add(compact);
+      } else {
+        specificAliases.add(compact);
+      }
+      if (compact.endsWith("mcp") && compact.length >= 6) {
+        const stripped = compact.slice(0, -3);
+        if (!GENERIC_NAMESPACE_WORDS.has(stripped)) specificAliases.add(stripped);
+      }
+      if (compact.startsWith("mcp") && compact.length >= 6) {
+        const stripped = compact.slice(3);
+        if (!GENERIC_NAMESPACE_WORDS.has(stripped)) specificAliases.add(stripped);
+      }
+    }
+    if (allowShortPrimary) {
+      for (const part of lower.split(/[^a-z0-9]+/)) {
+        if (part.length >= 3 && !GENERIC_NAMESPACE_WORDS.has(part)) {
+          specificAliases.add(part);
+        }
+      }
+    }
+  };
+
+  registerAlias(prefixLower, Boolean(tool.isCustom));
+  if (tool.isCustom) {
+    // processPool populates tagsZh with [server.name, server.slug, rawTool.name, server.transport]
+    registerAlias(tool.tagsZh[0], true);
+    registerAlias(tool.tagsZh[1], true);
+  }
+
+  for (const alias of specificAliases) {
+    if (
+      q.latinTokens.has(alias) ||
+      q.compact === alias ||
+      q.compactNoMcp === alias ||
+      (alias.length >= 4 && q.isConciseQuery && q.compactNoMcp.includes(alias))
+    ) {
+      return 0.72;
+    }
+  }
+
+  if (q.isConciseQuery) {
+    for (const alias of genericAliases) {
+      if (q.compact === alias || q.compactNoMcp === alias) {
+        return 0.72;
+      }
+    }
+  }
+
+  return 0;
+}
+
 function isDocChinese(t: ToolDefinition): boolean {
   if (!t.isCustom) return true;
   const text = `${t.summaryZh} ${t.description}`;
@@ -534,9 +657,30 @@ export class HybridSemanticRouter {
       }
     }
 
-    // 3. RRF + Markov Co-occurrence Fusion + Calibrated Confidence
+    // 3. RRF + Markov Co-occurrence Fusion + Direct Identifier / Namespace Match + Calibrated Confidence
     const tFus0 = performance.now();
+    const normQuery = normalizeQueryIdentifiers(query);
+    const directMatchMap = new Map<string, number>();
+    const directCandidates: Array<{ toolId: string; match: number; vec: number }> = [];
+    const scanForDirectMatch = (list: ToolDefinition[]) => {
+      for (const tool of list) {
+        if (domain && tool.domain !== domain) continue;
+        const m = computeDirectIdentifierMatch(normQuery, tool);
+        if (m > 0) {
+          directMatchMap.set(tool.toolId, m);
+          directCandidates.push({ toolId: tool.toolId, match: m, vec: cosAllMap.get(tool.toolId) ?? 0 });
+        }
+      }
+    };
+    if (includeBuiltin) scanForDirectMatch(this.tools);
+    if (overlay) scanForDirectMatch(overlay.tools);
+    directCandidates.sort((a, b) => b.match - a.match || b.vec - a.vec);
+
     const candidateIds = new Set<string>([...bm25Map.keys(), ...vecRankMap.keys()]);
+    for (const dc of directCandidates.slice(0, 16)) {
+      candidateIds.add(dc.toolId);
+    }
+
     const fused: Array<{
       tool: ToolDefinition;
       bm25Score: number;
@@ -567,7 +711,7 @@ export class HybridSemanticRouter {
       const markovBoost = alpha * markovProb;
       const rrfScore = bmTerm + vecTerm + markovBoost;
 
-      const confidence = this.computeCalibratedConfidence({
+      let confidence = this.computeCalibratedConfidence({
         vectorScore: rawCos,
         meanCos: groupSt.mean,
         stdCos: groupSt.std,
@@ -577,8 +721,19 @@ export class HybridSemanticRouter {
         docIsZh: docZh
       });
 
+      const directMatch = directMatchMap.get(toolId) ?? 0;
+      if (directMatch >= 0.9) {
+        confidence = Number(Math.min(0.99, Math.max(confidence, 0.9 + 0.08 * confidence)).toFixed(4));
+      } else if (directMatch >= 0.7) {
+        const vecTie = Math.max(0, Math.min(1, (rawCos - 0.74) / 0.16));
+        const bmTie = Math.max(0, Math.min(1, (bm ? bm.score : 0) / 250));
+        const directFloor = 0.68 + 0.16 * vecTie + 0.08 * bmTie;
+        confidence = Number(Math.min(0.98, Math.max(confidence, directFloor)).toFixed(4));
+      }
+
       const normRrf = Math.min(1, (bmTerm + vecTerm) / maxPossibleRrf);
-      const rankScore = 0.65 * confidence + 0.35 * normRrf + 0.12 * markovProb;
+      const rankScore =
+        0.65 * confidence + 0.35 * normRrf + 0.12 * markovProb + (directMatch > 0 ? 0.18 * directMatch : 0);
 
       fused.push({
         tool,
@@ -616,7 +771,7 @@ export class HybridSemanticRouter {
     const overlay = includeCustom ? await this.getOrBuildUserOverlay(options.userId) : null;
     const totalVisibleTools =
       (includeBuiltin ? this.tools.length : 0) + (overlay ? overlay.tools.length : 0);
-    const minConfidenceThreshold = this.config.router.minConfidenceThreshold ?? 0.35;
+    const minConfidenceThreshold = this.config.router.minConfidenceThreshold ?? 0.1;
 
     const queries = options.queries
       .map((q) => q.trim())

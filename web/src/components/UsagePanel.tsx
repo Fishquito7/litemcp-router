@@ -10,7 +10,7 @@ import type { PublicApiKey, PublicUser, UsageSummaryResponse } from "../types";
 
 interface UsagePanelProps {
   user: PublicUser;
-  onNavigate: (tab: "keys" | "billing" | "arena") => void;
+  onNavigate: (tab: "keys" | "billing") => void;
   onUserUpdated: (user: PublicUser) => void;
   refreshSignal: number;
 }
@@ -152,9 +152,6 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
 
         {/* Right Actions */}
         <div className="flex items-center gap-2.5">
-          <button onClick={() => onNavigate("arena")} className="ds-btn-outlined">
-            在线实测
-          </button>
           <button onClick={() => void loadUsage()} className="ds-btn-primary">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             刷新
@@ -347,14 +344,11 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
         {(totals?.requests ?? 0) === 0 && (
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#232324] px-4 py-3 text-[13px] text-[#adb2b8]">
             <span>
-              本月暂无调用记录。你可以创建 Bearer API Key 接入外部 MCP 客户端，或在在线实测台测试一次。
+              本月暂无调用记录。你可以创建 Bearer API Key 接入外部 MCP 客户端，调用后数据将实时同步。
             </span>
             <div className="flex gap-2">
               <button onClick={() => onNavigate("keys")} className="ds-btn-primary !h-8 !text-xs">
                 创建 API key
-              </button>
-              <button onClick={() => onNavigate("arena")} className="ds-btn-outlined !h-8 !text-xs">
-                在线实测
               </button>
             </div>
           </div>

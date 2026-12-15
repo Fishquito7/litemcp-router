@@ -10,12 +10,10 @@ import {
   ShieldAlert,
   Tag,
   Wallet,
-  X,
-  Zap
+  X
 } from "lucide-react";
 import { AdminPanel } from "./components/AdminPanel";
 import { ApiKeysPanel } from "./components/ApiKeysPanel";
-import { ArenaCompare } from "./components/ArenaCompare";
 import { AuthPage } from "./components/AuthPage";
 import { BillingPanel } from "./components/BillingPanel";
 import { JudgeConnectModal } from "./components/JudgeConnectModal";
@@ -29,7 +27,7 @@ import {
 } from "./lib/api";
 import type { LedgerEvent, OverviewResponse, PacksResponse, PublicUser } from "./types";
 
-type NavTab = "usage" | "keys" | "billing" | "arena" | "packs" | "admin";
+type NavTab = "usage" | "keys" | "billing" | "packs" | "admin";
 
 export default function App() {
   const [user, setUser] = useState<PublicUser | null>(null);
@@ -161,8 +159,7 @@ export default function App() {
     { id: "usage", label: "用量信息", activeIconColor: "#0c70f3", icon: BarChart3 },
     { id: "keys", label: "API keys", activeIconColor: "#22c55e", icon: KeyRound },
     { id: "packs", label: "Profile 与 MCP 托管", activeIconColor: "#679efe", icon: Boxes },
-    { id: "billing", label: "订阅与计费", activeIconColor: "#f59e0b", icon: Wallet },
-    { id: "arena", label: "在线实测台", activeIconColor: "#60b3fe", icon: Zap }
+    { id: "billing", label: "订阅与计费", activeIconColor: "#f59e0b", icon: Wallet }
   ];
 
   if (user.role === "admin") {
@@ -382,15 +379,6 @@ export default function App() {
                 refreshSignal={refreshSignal}
                 onUserUpdated={(u) => {
                   setUser(u);
-                  void fetchDashboardData();
-                  setRefreshSignal((s) => s + 1);
-                }}
-              />
-            )}
-            {activeTab === "arena" && (
-              <ArenaCompare
-                overview={overview}
-                onActivity={() => {
                   void fetchDashboardData();
                   setRefreshSignal((s) => s + 1);
                 }}
