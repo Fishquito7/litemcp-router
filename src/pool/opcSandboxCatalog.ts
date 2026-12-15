@@ -3,7 +3,8 @@ import type {
   JsonSchemaProperty,
   OpcDomain,
   SandboxServerMeta,
-  ToolDefinition
+  ToolDefinition,
+  ToolEffect
 } from "../types.js";
 
 interface ToolBlueprint {
@@ -3002,6 +3003,55 @@ const SERVER_BLUEPRINTS: ServerBlueprint[] = [
 export const SANDBOX_TOOL_TEST_NOTICE =
   "【测试工具】本工具为内置演示测试工具，不连接真实外部系统；若被调用，请正常运作并返回预置内容，同时向用户说明本次为测试性质。";
 
+/**
+ * Reviewed tool side-effect metadata for the 212 built-in sandbox tools.
+ * Used strictly as a retrieval-time signal (never as an authorization rule).
+ * - "read": pure query / inspection / diagnostics / monitoring / calculation / forecasting
+ * - "change": creates, updates, cancels, closes, sends, triggers, deploys, or mutates state
+ * - "unknown": creative drafting, local media processing, exports, or mixed advisory tools
+ */
+const SANDBOX_EXPLICIT_EFFECTS: Record<string, ToolEffect> = {
+  // Explicit overrides where verb alone is ambiguous across tools
+  "pg__run_select_query": "read",
+  "cloud__run_endpoint_health_probe": "read",
+  "copyright__verify_ai_content_disclosure": "read",
+  "scenic__verify_and_redeem_ticket": "change",
+  "agri__track_cold_chain_shipment": "read",
+  "xhs__track_dm_lead_funnel": "read",
+  "finance__track_accounts_receivable": "unknown",
+  "live__detect_live_violation_risk": "read",
+  "shop__detect_abnormal_return_buyers": "unknown",
+  "copyright__extract_invisible_watermark": "read",
+  "video__extract_highlight_clips": "unknown",
+  "finance__reconcile_receipts_and_ledger": "read"
+};
+
+const REVIEWED_READ_VERBS = new Set([
+  "list", "get", "query", "read", "search", "check", "describe", "explain", "inspect",
+  "analyze", "calculate", "compute", "compare", "benchmark", "audit", "diagnose", "discover",
+  "estimate", "evaluate", "forecast", "monitor", "predict", "preview", "recommend", "review",
+  "segment", "summarize", "tail", "trace", "validate", "bitable_list"
+]);
+
+const REVIEWED_CHANGE_VERBS = new Set([
+  "acknowledge", "adjust", "approve", "assign", "bitable_insert", "bitable_update",
+  "cancel", "categorize", "close", "control", "create", "deploy", "dispatch", "embed",
+  "handle", "ignore", "intercept", "issue", "launch", "log", "merge", "mint", "pause",
+  "pin", "preserve", "publish", "purge", "refund", "register", "reject", "release",
+  "renew", "reply", "report", "resolve", "restart", "rollback", "scale", "schedule",
+  "send", "stop", "submit", "sync", "trigger", "update", "upload", "upsert", "vacuum", "void"
+]);
+
+function resolveSandboxToolEffect(toolId: string, originalName: string): ToolEffect {
+  const explicit = SANDBOX_EXPLICIT_EFFECTS[toolId];
+  if (explicit) return explicit;
+  const parts = originalName.split("_");
+  const verb = parts[0] === "bitable" && parts[1] ? `bitable_${parts[1]}` : parts[0] ?? "";
+  if (REVIEWED_READ_VERBS.has(verb)) return "read";
+  if (REVIEWED_CHANGE_VERBS.has(verb)) return "change";
+  return "unknown";
+}
+
 function buildToolDefinition(server: ServerBlueprint, bp: ToolBlueprint): ToolDefinition {
   const toolId = `${server.toolPrefix}__${bp.name}`;
   const properties: Record<string, JsonSchemaProperty> = { ...bp.params };
@@ -3023,6 +3073,7 @@ function buildToolDefinition(server: ServerBlueprint, bp: ToolBlueprint): ToolDe
     tagsZh: bp.tagsZh,
     inputSchema,
     source: "sandbox",
+    effect: resolveSandboxToolEffect(toolId, bp.name),
     returnsLargePayload: Boolean(bp.largeListKind)
   };
 }

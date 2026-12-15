@@ -18,7 +18,8 @@ import type {
   RouterConfig,
   ServerRuntimeState,
   ServerStatusSnapshot,
-  ToolDefinition
+  ToolDefinition,
+  ToolEffect
 } from "../types.js";
 import { logger } from "../utils/logger.js";
 import { DOMAIN_ZH_MAP, OpcSandboxCatalog } from "./opcSandboxCatalog.js";
@@ -59,6 +60,14 @@ interface UserServerHandle {
 interface SandboxServerStats {
   callCount: number;
   lastActiveMs: number | null;
+}
+
+function resolveMcpAnnotationEffect(rawAnnotations: unknown): ToolEffect | undefined {
+  if (!rawAnnotations || typeof rawAnnotations !== "object") return undefined;
+  const ann = rawAnnotations as { readOnlyHint?: unknown; destructiveHint?: unknown };
+  if (ann.readOnlyHint === true) return "read";
+  if (ann.destructiveHint === true || ann.readOnlyHint === false) return "change";
+  return "unknown";
 }
 
 export type PoolStateListener = (snapshot: ServerStatusSnapshot) => void;
@@ -118,7 +127,8 @@ export class SouthboundProcessPool {
           summaryZh: cached.description.split("。")[0] ?? cached.description,
           tagsZh: cached.tagsZh ?? [srvCfg.id, cached.name],
           inputSchema: cached.inputSchema,
-          source: srvCfg.transport
+          source: srvCfg.transport,
+          effect: cached.effect ?? "unknown"
         };
         this.toolRegistry.set(toolId, def);
         toolIds.push(toolId);
@@ -206,7 +216,8 @@ export class SouthboundProcessPool {
               summaryZh: desc.split("。")[0] ?? desc,
               tagsZh: [serverId, rawTool.name],
               inputSchema: schema,
-              source: handle.config.transport
+              source: handle.config.transport,
+              effect: resolveMcpAnnotationEffect((rawTool as { annotations?: unknown }).annotations) ?? "unknown"
             };
             this.toolRegistry.set(toolId, def);
             handle.toolIds.push(toolId);
@@ -622,6 +633,7 @@ export class SouthboundProcessPool {
         tagsZh: cached.tagsZh ?? [server.name, server.slug, cached.name, server.transport, "custom"],
         inputSchema: cached.inputSchema,
         source: server.transport,
+        effect: cached.effect ?? "unknown",
         ownerUserId: server.ownerUserId,
         isCustom: true,
         customServerId: server.id
@@ -1017,6 +1029,7 @@ export class SouthboundProcessPool {
           name: rawTool.name,
           description: desc,
           tagsZh: [server.name, server.slug, rawTool.name, server.transport],
+          effect: resolveMcpAnnotationEffect((rawTool as { annotations?: unknown }).annotations) ?? "unknown",
           inputSchema: schema
         };
       });

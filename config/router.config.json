@@ -47,6 +47,7 @@
       "cachedTools": [
         {
           "name": "ping_service",
+          "effect": "read",
           "description": "对本地真实子进程 MCP 服务发起健康探活与延迟测量，返回子进程真实 PID、运行时长与系统回显消息。Ping local downstream stdio MCP subprocess and return real PID and echo message.",
           "tagsZh": ["探活", "心跳", "检测", "本地子进程", "懒唤醒", "回显", "ping", "diagnostics"],
           "inputSchema": {
@@ -76,6 +77,7 @@
         },
         {
           "name": "compute_unit_economics",
+          "effect": "read",
           "description": "在独立本地子进程中精确计算 OPC 超级个体单人公司项目的单位经济模型（毛利率、回本周期、ROI 与现金流敏感性）。Compute unit economics metrics inside isolated downstream subprocess.",
           "tagsZh": ["单位经济", "毛利率", "回本周期", "ROI", "成本核算", "子进程计算", "测算"],
           "inputSchema": {
@@ -110,6 +112,7 @@
         },
         {
           "name": "inspect_payload_digest",
+          "effect": "read",
           "description": "在真实本地子进程中对输入的结构化 JSON 载荷执行字段统计、SHA-256 摘要签名与合规脱敏体检。Inspect JSON payload digest and field statistics in real stdio subprocess.",
           "tagsZh": ["摘要", "哈希", "签名", "脱敏", "载荷体检", "JSON校验", "子进程"],
           "inputSchema": {

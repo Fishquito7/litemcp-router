@@ -14,6 +14,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import express from "express";
 import { getProjectRoot, loadRouterConfig } from "../src/config/loadConfig.js";
 import { countTokens } from "../src/optimizer/tokenLedger.js";
+import { asksForReadOnly, planQuery, preferRead } from "../src/router/queryPlanner.js";
 import { createHttpGatewayServer } from "../src/server/httpServer.js";
 import { PROXY_META_TOOLS } from "../src/server/mcpGateway.js";
 
@@ -106,7 +107,7 @@ async function main(): Promise<void> {
   const config = loadRouterConfig();
 
   console.log("=================================================================");
-  console.log(" LiteMCP-Router 11-Gate Full-Stack Acceptance Verification Suite");
+  console.log(" LiteMCP-Router 12-Gate Full-Stack Acceptance Verification Suite");
   console.log("=================================================================\n");
 
   // -------------------------------------------------------------------------
@@ -1704,6 +1705,185 @@ rl.on("line", (line) => {
       }
 
       return `Uploaded & mounted real Node MCP .zip in Eve's isolated Profile; child env sanitized (LITEMCP_PROFILE_ID verified, 0 host secrets); Playground scope=custom matched & executed uploaded tool; Frank strictly isolated & 50-tool Starter->Pro quota enforced`;
+    });
+
+    // -----------------------------------------------------------------------
+    // GATE 12: Query Planner (Exclusion Splits, Object-Aware Read-First Rerank,
+    //          Custom Namespace Recall & Reverse-Proxy HTTP Keep-Alive Safety)
+    // -----------------------------------------------------------------------
+    await runGate("Gate 12: 排除分句拆解、只读优先重排、自定义命名空间与 Keep-Alive 回归", async () => {
+      // 12A. 26 preservation checks (never corrupt quotes, states, thresholds, or multi-sentence queries)
+      const keepQueries = [
+        "列出 GitHub 仓库尚未关闭的问题",
+        "查一下这笔退款，还没有到账。",
+        "列出本周订单，不要已取消的。",
+        "列出本周订单，不查已取消的订单。",
+        "查看订单，不查昨天的订单。",
+        "查询所有未发货订单，不要退过货的。",
+        "搜索聊天记录，关键词是“不要发邮件”。",
+        "把备注改成“已核对，不要退款”。",
+        "搜索包含发票，不要退款的订单。",
+        "导出客户名单，不要漏掉海外客户。",
+        "处理这笔订单，不要取消，而是改期。",
+        "不要发邮件，但请把报告发到群里。",
+        "给客户办理退款，不要超过实付金额。",
+        "查看价格，不要高于200元。",
+        "列出销售数据，不要只给总额。",
+        "查一下订单，不要显示地址。",
+        "查上周的订单，不是这周的。",
+        "先查订单，不要取消然后退款。",
+        "翻译这句话，不要发邮件。",
+        "如果有问题，不要发邮件。",
+        "导出报表。有人说，不要发邮件。",
+        "不要新建工单。",
+        "导出所有订单，不要取消的订单。",
+        "查验物流，只有包裹未发货时才不要催单。",
+        "Do not cancel my order. Just show delivery status.",
+        "只查询未完成的任务，不要把已归档的算进去。"
+      ];
+      for (const q of keepQueries) {
+        assert.deepEqual(planQuery(q), { original: q, search: q, excluded: [] }, `Must preserve query: ${q}`);
+      }
+
+      // 12B. Trailing negative-action split checks
+      const splitChecks: Array<[string, string, number]> = [
+        ["导出本月账单，不要发邮件。", "导出本月账单。", 1],
+        ["查一下订单进度，别催单。", "查一下订单进度。", 1],
+        ["生成会议纪要，但不要同步到群里。", "生成会议纪要。", 1],
+        ["创建草稿，不要发布，也不要通知客户。", "创建草稿。", 2],
+        ["请给网店订单 1024 开电子面单，不要取消这笔订单。", "请给网店订单 1024 开电子面单。", 1],
+        ["请列出记录, 不要删除", "请列出记录", 1],
+        ["把景区明天 9 点至 10 点的入园预约上限设为 300 人，不要改全天的限额。", "把景区明天 9 点至 10 点的入园预约上限设为 300 人。", 1],
+        ["请在 GitHub Actions 里启动一次新的 main 分支构建，不是查看以前的运行记录。", "请在 GitHub Actions 里启动一次新的 main 分支构建。", 1]
+      ];
+      for (const [q, expectedSearch, exclCount] of splitChecks) {
+        const p = planQuery(q);
+        assert.equal(p.original, q);
+        assert.equal(p.search, expectedSearch);
+        assert.equal(p.excluded.length, exclCount);
+      }
+
+      // 12C. Object-aware preferRead + multi-step guard assertions
+      const ghMix = [
+        { tool: "github__create_issue", eff: "change" as const },
+        { tool: "github__list_pull_requests", eff: "read" as const },
+        { tool: "github__list_issues", eff: "read" as const }
+      ];
+      assert.equal(
+        preferRead(planQuery("列出这个 GitHub 仓库的工单。"), ghMix, (x) => x.tool, (x) => x.eff)[0].tool,
+        "github__list_issues",
+        "Object-aware preferRead must pick github__list_issues over unrelated github__list_pull_requests"
+      );
+      for (const multi of [
+        "查一下状态然后关闭订单",
+        "先查看再提交",
+        "列出订单并取消",
+        "Show me this order and cancel it",
+        "查一下订单，顺便取消",
+        "帮我读一下这张报销小票，看看该算哪类开销，再记到公司账上。"
+      ]) {
+        assert.equal(asksForReadOnly(multi), false, `Multi-step/write query must NOT trigger read-only rerank: ${multi}`);
+      }
+      assert.equal(asksForReadOnly("帮我看看这个 GitHub 项目里有哪些 PR 等着合并。"), true);
+      assert.equal(asksForReadOnly("帮我点开网店的 R1024 这笔退款，看看买家为什么要退、传了什么凭证。"), true);
+
+      // 12D. Live router regression on exclusion-clause pairs & read-only queries
+      const liveChecks: Array<{ q: string; expectedTop1: string; expectExcluded?: boolean }> = [
+        { q: "请给网店订单 1024 开电子面单，不要取消这笔订单。", expectedTop1: "shop__create_shipping_label", expectExcluded: true },
+        { q: "给三号温室开启遮阳和通风，不要启动滴灌。", expectedTop1: "farm__control_greenhouse_climate", expectExcluded: true },
+        { q: "只核对生产工单 WO-1024 所需的物料是否齐全，不要办理领料。", expectedTop1: "mes__check_bom_material_readiness", expectExcluded: true },
+        { q: "只调出冲压线今天的表面缺陷抓拍记录，不要对生产批次实施质量隔离。", expectedTop1: "vision__list_defect_inspections", expectExcluded: true },
+        { q: "请在 GitHub 上为 fix-export 合入 main 发起合并请求，不要新建问题工单。", expectedTop1: "github__create_pull_request", expectExcluded: true },
+        { q: "只查看 GitHub 仓库的开放工单列表，不要关闭或创建任何工单", expectedTop1: "github__list_issues", expectExcluded: true },
+        { q: "列出飞书多维表格中客户表的记录。", expectedTop1: "feishu__bitable_list_records" },
+        { q: "列出这个 GitHub 仓库的工单。", expectedTop1: "github__list_issues" },
+        { q: "列出 GitHub 仓库尚未关闭的问题", expectedTop1: "github__list_issues" },
+        { q: "帮我看看这个 GitHub 项目里有哪些 PR 等着合并。", expectedTop1: "github__list_pull_requests" },
+        { q: "帮我点开网店的 R1024 这笔退款，看看买家为什么要退、传了什么凭证。", expectedTop1: "shop__get_refund_detail" }
+      ];
+      for (const item of liveChecks) {
+        const trace = await httpHandle.runtime.router.route({
+          queries: [item.q],
+          topK: 4,
+          enablePrewarm: false
+        });
+        assert.equal(
+          trace.candidates[0]?.toolId,
+          item.expectedTop1,
+          `Live regression failed for "${item.q}": got ${trace.candidates[0]?.toolId}, expected ${item.expectedTop1}`
+        );
+        assert.equal(trace.queries[0], item.q, "Original query must remain untouched in RouteTraceResult");
+        if (item.expectExcluded) {
+          assert.ok((trace.queryPlans?.[0]?.excluded.length ?? 0) >= 1, `Expected excluded clause on "${item.q}"`);
+        }
+      }
+
+      // 12E. Custom MCP OOV namespace recall (e.g. "deepwiki") must work on both concise and NL queries
+      const dwRec = httpHandle.runtime.store.createCustomServer(aliceId, {
+        name: "DeepWiki",
+        slug: "deepwiki",
+        description: "Query GitHub repository documentation and architecture wiki via DeepWiki",
+        domain: "dev",
+        transport: "http",
+        url: "https://mcp.deepwiki.com/mcp",
+        httpProtocol: "streamable-http",
+        enabled: true,
+        idleTtlMs: 300_000,
+        auth: { type: "none" }
+      });
+      httpHandle.runtime.store.updateCustomServerSyncResult(dwRec.id, aliceId, {
+        cachedTools: [
+          {
+            name: "read_wiki_structure",
+            description: "Get a list of documentation topics for a GitHub repository",
+            effect: "read",
+            inputSchema: { type: "object", properties: { repoName: { type: "string" } }, required: ["repoName"] }
+          },
+          {
+            name: "ask_question",
+            description: "Ask any question about a GitHub repository architecture and source code",
+            effect: "read",
+            inputSchema: { type: "object", properties: { repoName: { type: "string" }, question: { type: "string" } }, required: ["repoName", "question"] }
+          }
+        ],
+        lastSyncAt: new Date().toISOString(),
+        lastError: null
+      });
+      httpHandle.runtime.router.invalidateUserOverlay(aliceId);
+
+      const dwConcise = await httpHandle.runtime.router.route({
+        queries: ["deepwiki"],
+        topK: 4,
+        userId: aliceId,
+        enablePrewarm: false
+      });
+      assert.ok(
+        dwConcise.candidates.some((c) => c.toolId.startsWith("deepwiki__")),
+        `Concise custom namespace query "deepwiki" must hit deepwiki__*: got ${dwConcise.candidates.map((c) => c.toolId).join(", ")}`
+      );
+      const dwNatural = await httpHandle.runtime.router.route({
+        queries: ["帮我用 deepwiki 查一下 react 仓库的架构文档"],
+        topK: 4,
+        userId: aliceId,
+        enablePrewarm: false
+      });
+      assert.ok(
+        dwNatural.candidates.some((c) => c.toolId.startsWith("deepwiki__")),
+        `Natural-language custom query with "deepwiki" must hit deepwiki__*: got ${dwNatural.candidates.map((c) => c.toolId).join(", ")}`
+      );
+
+      // 12F. HTTP server keep-alive configuration prevents Nginx stale-socket UND_ERR_SOCKET resets
+      assert.ok(
+        httpHandle.httpServer.keepAliveTimeout >= 65_000,
+        `Expected httpServer.keepAliveTimeout >= 65000ms, got ${httpHandle.httpServer.keepAliveTimeout}`
+      );
+      assert.ok(
+        httpHandle.httpServer.headersTimeout > httpHandle.httpServer.keepAliveTimeout,
+        `Expected headersTimeout (${httpHandle.httpServer.headersTimeout}) > keepAliveTimeout (${httpHandle.httpServer.keepAliveTimeout})`
+      );
+      assert.equal(httpHandle.httpServer.requestTimeout, 0, "Expected requestTimeout=0 for SSE/Streamable HTTP");
+
+      return `${keepQueries.length} preservation + ${splitChecks.length} split + ${liveChecks.length} live exclusion/read-first checks PASS; custom "deepwiki" concise & NL recall PASS; keepAliveTimeout=${httpHandle.httpServer.keepAliveTimeout}ms`;
     });
   } finally {
     await httpHandle.close();

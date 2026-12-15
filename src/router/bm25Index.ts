@@ -126,7 +126,10 @@ export class Bm25ToolIndex {
         domain: tool.domain,
         toolNameTokens: `${tool.toolId} ${tool.originalName} ${tool.serverId}`,
         tagsZh: tool.tagsZh.join(" "),
-        description: `${tool.summaryZh} ${tool.description.replace(SANDBOX_TOOL_TEST_NOTICE, "").trim()}`,
+        description: `${tool.summaryZh} ${tool.description
+          .replace(`${SANDBOX_TOOL_TEST_NOTICE} `, "")
+          .replace(SANDBOX_TOOL_TEST_NOTICE, "")
+          .trim()}`,
         paramNames,
         domainZh: tool.domainZh
       };

@@ -9,6 +9,7 @@ import type { SouthboundProcessPool } from "../pool/processPool.js";
 import { SANDBOX_TOOL_TEST_NOTICE } from "../pool/opcSandboxCatalog.js";
 import type {
   OpcDomain,
+  QueryPlan,
   RouteCandidate,
   RouteScope,
   RouterConfig,
@@ -19,6 +20,7 @@ import { logger } from "../utils/logger.js";
 import { Bm25ToolIndex } from "./bm25Index.js";
 import { LocalSemanticEmbedder, type EmbedderInitOptions } from "./embedder.js";
 import { MarkovTransitionGraph } from "./markovGraph.js";
+import { planQuery, preferRead } from "./queryPlanner.js";
 
 export interface RouteOptions {
   queries: string[];
@@ -151,7 +153,12 @@ function computeDirectIdentifierMatch(q: NormalizedQueryIds, tool: ToolDefinitio
       q.compactNoMcp === alias ||
       (alias.length >= 4 && q.isConciseQuery && q.compactNoMcp.includes(alias))
     ) {
-      return 0.72;
+      // Concise server/namespace lookups (e.g. "deepwiki", "github", "rea") always match Tier B.
+      // For full natural-language sentences, only custom user-mounted MCPs receive a gentle OOV
+      // recall rescue (0.45); built-in multi-tool catalogs rely on BM25 + E5 to preserve intra-server
+      // ranking discrimination and calibrated confidence.
+      if (q.isConciseQuery) return 0.72;
+      return tool.isCustom ? 0.45 : 0;
     }
   }
 
@@ -192,7 +199,10 @@ function buildToolIndexText(t: ToolDefinition): string {
   const reqParams = (t.inputSchema.required ?? []).join(", ");
   const paramKeys = Object.keys(t.inputSchema.properties ?? {}).slice(0, 6).join(", ");
   const tags = t.tagsZh.join(" / ");
-  const cleanDescription = t.description.replace(SANDBOX_TOOL_TEST_NOTICE, "").trim();
+  const cleanDescription = t.description
+    .replace(`${SANDBOX_TOOL_TEST_NOTICE} `, "")
+    .replace(SANDBOX_TOOL_TEST_NOTICE, "")
+    .trim();
   if (t.isCustom) {
     const cleanName = humanizeIdentifier(t.originalName);
     return `${t.domainZh} | ${t.toolId} | ${cleanName} | ${tags} | ${cleanDescription} | params: ${reqParams || paramKeys}`;
@@ -487,8 +497,11 @@ export class HybridSemanticRouter {
     domain: OpcDomain | undefined,
     lastToolId: string | undefined,
     overlay: UserRouterOverlay | null,
-    includeBuiltin: boolean
+    includeBuiltin: boolean,
+    minConfidenceThreshold: number,
+    topK: number
   ): Promise<{
+    plan: QueryPlan;
     ranked: Array<{
       tool: ToolDefinition;
       bm25Score: number;
@@ -510,10 +523,15 @@ export class HybridSemanticRouter {
     const alpha = this.config.router.markovAlpha; // 0.015
     const maxPossibleRrf = 1 / (k + 1);
 
+    // 0. Conservative pre-retrieval query planning (strips trailing explicit negative actions
+    //    into `plan.excluded` for search ONLY; never mutates `plan.original`).
+    const plan = planQuery(query);
+    const searchQuery = plan.search;
+
     // 1. BM25 retrieval across built-in catalog + strictly isolated user custom overlay
     const tBm0 = performance.now();
-    const globalBm25Hits = includeBuiltin ? this.bm25.search(query, domain, 40) : [];
-    const userBm25Hits = overlay ? overlay.bm25.search(query, domain, 40) : [];
+    const globalBm25Hits = includeBuiltin ? this.bm25.search(searchQuery, domain, 40) : [];
+    const userBm25Hits = overlay ? overlay.bm25.search(searchQuery, domain, 40) : [];
     const combinedBm25 = [...globalBm25Hits, ...userBm25Hits].sort((a, b) => b.score - a.score);
     const bm25Ms = performance.now() - tBm0;
 
@@ -528,8 +546,8 @@ export class HybridSemanticRouter {
 
     // 2. Dense vector dot product on global matrix + user custom matrix
     const tVec0 = performance.now();
-    const queryHasCjk = CJK_CHAR_RE.test(query);
-    const qVec = await this.embedder.embedQuery(query);
+    const queryHasCjk = CJK_CHAR_RE.test(searchQuery);
+    const qVec = await this.embedder.embedQuery(searchQuery);
     const dim = this.embedder.getDimension();
     const mat = this.embeddingMatrix;
 
@@ -661,7 +679,7 @@ export class HybridSemanticRouter {
 
     // 3. RRF + Markov Co-occurrence Fusion + Direct Identifier / Namespace Match + Calibrated Confidence
     const tFus0 = performance.now();
-    const normQuery = normalizeQueryIdentifiers(query);
+    const normQuery = normalizeQueryIdentifiers(searchQuery);
     const directMatchMap = new Map<string, number>();
     const directCandidates: Array<{ toolId: string; match: number; vec: number }> = [];
     const scanForDirectMatch = (list: ToolDefinition[]) => {
@@ -724,18 +742,27 @@ export class HybridSemanticRouter {
       });
 
       const directMatch = directMatchMap.get(toolId) ?? 0;
+      let directRankBonus = 0;
       if (directMatch >= 0.9) {
         confidence = Number(Math.min(0.99, Math.max(confidence, 0.9 + 0.08 * confidence)).toFixed(4));
+        directRankBonus = 0.18 * directMatch;
       } else if (directMatch >= 0.7) {
         const vecTie = Math.max(0, Math.min(1, (rawCos - 0.74) / 0.16));
         const bmTie = Math.max(0, Math.min(1, (bm ? bm.score : 0) / 250));
-        const directFloor = 0.68 + 0.16 * vecTie + 0.08 * bmTie;
-        confidence = Number(Math.min(0.98, Math.max(confidence, directFloor)).toFixed(4));
+        const directFloor = 0.58 + 0.22 * vecTie + 0.10 * bmTie;
+        confidence = Number(Math.min(0.90, Math.max(confidence, directFloor)).toFixed(4));
+        directRankBonus = 0.12 * directMatch;
+      } else if (directMatch >= 0.4) {
+        // Gentle custom-MCP namespace rescue on natural-language queries (preserves intra-server ranking)
+        const vecTie = Math.max(0, Math.min(1, (rawCos - 0.74) / 0.16));
+        const bmTie = Math.max(0, Math.min(1, (bm ? bm.score : 0) / 250));
+        const rescueFloor = 0.22 + 0.28 * vecTie + 0.16 * bmTie;
+        confidence = Number(Math.min(0.95, Math.max(confidence, Math.min(0.62, rescueFloor))).toFixed(4));
+        directRankBonus = 0.06;
       }
 
       const normRrf = Math.min(1, (bmTerm + vecTerm) / maxPossibleRrf);
-      const rankScore =
-        0.65 * confidence + 0.35 * normRrf + 0.12 * markovProb + (directMatch > 0 ? 0.18 * directMatch : 0);
+      const rankScore = 0.65 * confidence + 0.35 * normRrf + 0.12 * markovProb + directRankBonus;
 
       fused.push({
         tool,
@@ -755,9 +782,28 @@ export class HybridSemanticRouter {
       if (b.confidence !== a.confidence) return b.confidence - a.confidence;
       return b.vectorScore - a.vectorScore;
     });
+
+    // 4. Object-aware read-first rerank on the top qualified candidates (never alters scores or membership)
+    const qualifiedHead: typeof fused = [];
+    const remainder: typeof fused = [];
+    const rerankWindow = Math.max(topK, 6);
+    for (const item of fused) {
+      if (qualifiedHead.length < rerankWindow && item.confidence >= minConfidenceThreshold) {
+        qualifiedHead.push(item);
+      } else {
+        remainder.push(item);
+      }
+    }
+    const reorderedHead = preferRead(
+      plan,
+      qualifiedHead,
+      (item) => item.tool.toolId,
+      (item) => item.tool.effect ?? "unknown"
+    );
+    const finalRanked = [...reorderedHead, ...remainder];
     const fusionMs = performance.now() - tFus0;
 
-    return { ranked: fused, bm25Ms, vectorMs, fusionMs };
+    return { plan, ranked: finalRanked, bm25Ms, vectorMs, fusionMs };
   }
 
   async route(options: RouteOptions): Promise<RouteTraceResult> {
@@ -791,15 +837,24 @@ export class HybridSemanticRouter {
 
     const perQueryLists: Array<{
       query: string;
+      plan: QueryPlan;
       ranked: Awaited<ReturnType<HybridSemanticRouter["scoreSingleQuery"]>>["ranked"];
     }> = [];
 
     for (const q of queries) {
-      const res = await this.scoreSingleQuery(q, options.domain, options.lastToolId, overlay, includeBuiltin);
+      const res = await this.scoreSingleQuery(
+        q,
+        options.domain,
+        options.lastToolId,
+        overlay,
+        includeBuiltin,
+        minConfidenceThreshold,
+        topK
+      );
       totalBm25Ms += res.bm25Ms;
       totalVectorMs += res.vectorMs;
       totalFusionMs += res.fusionMs;
-      perQueryLists.push({ query: q, ranked: res.ranked });
+      perQueryLists.push({ query: q, plan: res.plan, ranked: res.ranked });
     }
 
     const mergedMap = new Map<
@@ -851,7 +906,8 @@ export class HybridSemanticRouter {
     }
 
     const mergedAll = Array.from(mergedMap.values()).sort((a, b) => {
-      if (queries.length > 1 && a.bestQueryRank !== b.bestQueryRank) {
+      // Preserve per-query rank order (including object-aware read-first reranking) first
+      if (a.bestQueryRank !== b.bestQueryRank) {
         return a.bestQueryRank - b.bestQueryRank;
       }
       if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
@@ -930,6 +986,7 @@ export class HybridSemanticRouter {
 
     return {
       queries,
+      queryPlans: perQueryLists.map((item) => item.plan),
       domain: options.domain,
       scope: effectiveScope,
       lastToolId: options.lastToolId,

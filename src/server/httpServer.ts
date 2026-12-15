@@ -1800,6 +1800,12 @@ ${ok ? "setTimeout(function(){ window.close(); }, 1200);" : ""}
     srv.on("error", reject);
   });
 
+  // Keep Node HTTP keep-alive slightly longer than Nginx upstream keepalive (55-60s)
+  // to avoid intermittent UND_ERR_SOCKET resets on reused reverse-proxy sockets.
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+  httpServer.requestTimeout = 0;
+
   const addr = httpServer.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
 

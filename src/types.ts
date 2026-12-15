@@ -11,6 +11,14 @@ export type GatewayMode = "proxy";
 
 export type RouteScope = "all" | "custom" | "builtin";
 
+export type ToolEffect = "read" | "change" | "unknown";
+
+export interface QueryPlan {
+  original: string;
+  search: string;
+  excluded: string[];
+}
+
 export type SubscriptionPlanId = "starter" | "pro";
 export type SubscriptionStatus = "active" | "expired";
 
@@ -133,6 +141,7 @@ export interface ToolDefinition {
   tagsZh: string[];
   inputSchema: JsonSchemaObject;
   source: "sandbox" | "stdio" | "http";
+  effect?: ToolEffect;
   returnsLargePayload?: boolean;
   ownerUserId?: string;
   isCustom?: boolean;
@@ -282,6 +291,7 @@ export interface ConfiguredCachedTool {
   name: string;
   description: string;
   tagsZh?: string[];
+  effect?: ToolEffect;
   inputSchema: JsonSchemaObject;
 }
 
@@ -387,6 +397,7 @@ export interface RouteCandidate {
 
 export interface RouteTraceResult {
   queries: string[];
+  queryPlans?: QueryPlan[];
   domain?: OpcDomain;
   scope?: RouteScope;
   lastToolId?: string;
