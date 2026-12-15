@@ -161,7 +161,11 @@ export interface DailyUsageBucket {
   cacheHitTokens: number;
   outputTokens: number;
   totalTokens: number;
+  rawBaselineTokens: number;
+  savedTokens: number;
   requests: number;
+  searchRequests: number;
+  callRequests: number;
 }
 
 export interface UsageSummaryResponse {
@@ -179,7 +183,9 @@ export interface UsageSummaryResponse {
     cacheHitTokens: number;
     outputTokens: number;
     totalTokens: number;
+    rawBaselineTokens: number;
     savedTokens: number;
+    compressionRatePct: number;
     cacheHitRatePct: number;
   };
   dailySeries: DailyUsageBucket[];
@@ -188,6 +194,7 @@ export interface UsageSummaryResponse {
     apiKeyName: string;
     requests: number;
     totalTokens: number;
+    savedTokens: number;
     costYuan: number;
     savedYuan: number;
   }>;
@@ -196,6 +203,7 @@ export interface UsageSummaryResponse {
     serverId: string;
     requests: number;
     totalTokens: number;
+    savedTokens: number;
     costYuan: number;
     avgLatencyMs: number;
   }>;

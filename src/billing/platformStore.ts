@@ -138,7 +138,11 @@ export interface DailyUsageBucket {
   cacheHitTokens: number;
   outputTokens: number;
   totalTokens: number;
+  rawBaselineTokens: number;
+  savedTokens: number;
   requests: number;
+  searchRequests: number;
+  callRequests: number;
 }
 
 export interface UsageSummaryReport {
@@ -154,7 +158,9 @@ export interface UsageSummaryReport {
     cacheHitTokens: number;
     outputTokens: number;
     totalTokens: number;
+    rawBaselineTokens: number;
     savedTokens: number;
+    compressionRatePct: number;
     cacheHitRatePct: number;
   };
   dailySeries: DailyUsageBucket[];
@@ -163,6 +169,7 @@ export interface UsageSummaryReport {
     apiKeyName: string;
     requests: number;
     totalTokens: number;
+    savedTokens: number;
     costYuan: number;
     savedYuan: number;
   }>;
@@ -171,6 +178,7 @@ export interface UsageSummaryReport {
     serverId: string;
     requests: number;
     totalTokens: number;
+    savedTokens: number;
     costYuan: number;
     avgLatencyMs: number;
   }>;
@@ -1141,17 +1149,37 @@ export class PlatformStore {
         cacheHitTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
-        requests: 0
+        rawBaselineTokens: 0,
+        savedTokens: 0,
+        requests: 0,
+        searchRequests: 0,
+        callRequests: 0
       });
     }
 
     const byKeyMap = new Map<
       string,
-      { apiKeyId: string; apiKeyName: string; requests: number; totalTokens: number; costYuan: number; savedYuan: number }
+      {
+        apiKeyId: string;
+        apiKeyName: string;
+        requests: number;
+        totalTokens: number;
+        savedTokens: number;
+        costYuan: number;
+        savedYuan: number;
+      }
     >();
     const byToolMap = new Map<
       string,
-      { toolId: string; serverId: string; requests: number; totalTokens: number; costYuan: number; totalLatencyMs: number }
+      {
+        toolId: string;
+        serverId: string;
+        requests: number;
+        totalTokens: number;
+        savedTokens: number;
+        costYuan: number;
+        totalLatencyMs: number;
+      }
     >();
 
     let costYuan = 0;
@@ -1161,6 +1189,7 @@ export class PlatformStore {
     let inputTokens = 0;
     let cacheHitTokens = 0;
     let outputTokens = 0;
+    let rawBaselineTokens = 0;
     let savedTokens = 0;
 
     for (const r of matched) {
@@ -1172,6 +1201,7 @@ export class PlatformStore {
       inputTokens += r.inputTokens;
       cacheHitTokens += r.cacheHitTokens;
       outputTokens += r.outputTokens;
+      rawBaselineTokens += r.rawBaselineTokens;
       savedTokens += r.savedTokens;
 
       const bucket = dayMap.get(r.dateKey);
@@ -1182,7 +1212,11 @@ export class PlatformStore {
         bucket.cacheHitTokens += r.cacheHitTokens;
         bucket.outputTokens += r.outputTokens;
         bucket.totalTokens += tok;
+        bucket.rawBaselineTokens += r.rawBaselineTokens;
+        bucket.savedTokens += r.savedTokens;
         bucket.requests += 1;
+        if (r.action === "search_tools") bucket.searchRequests += 1;
+        else bucket.callRequests += 1;
       }
 
       const kId = r.apiKeyId ?? "__web__";
@@ -1191,11 +1225,13 @@ export class PlatformStore {
         apiKeyName: r.apiKeyName,
         requests: 0,
         totalTokens: 0,
+        savedTokens: 0,
         costYuan: 0,
         savedYuan: 0
       };
       kEntry.requests += 1;
       kEntry.totalTokens += tok;
+      kEntry.savedTokens += r.savedTokens;
       kEntry.costYuan = round6(kEntry.costYuan + r.costYuan);
       kEntry.savedYuan = round6(kEntry.savedYuan + r.savedYuan);
       byKeyMap.set(kId, kEntry);
@@ -1205,11 +1241,13 @@ export class PlatformStore {
         serverId: r.serverId,
         requests: 0,
         totalTokens: 0,
+        savedTokens: 0,
         costYuan: 0,
         totalLatencyMs: 0
       };
       tEntry.requests += 1;
       tEntry.totalTokens += tok;
+      tEntry.savedTokens += r.savedTokens;
       tEntry.costYuan = round6(tEntry.costYuan + r.costYuan);
       tEntry.totalLatencyMs += r.latencyMs;
       byToolMap.set(r.toolId, tEntry);
@@ -1228,17 +1266,23 @@ export class PlatformStore {
         cacheHitTokens,
         outputTokens,
         totalTokens: inputTokens + outputTokens,
+        rawBaselineTokens,
         savedTokens,
+        compressionRatePct:
+          rawBaselineTokens > 0 ? Number(((savedTokens / rawBaselineTokens) * 100).toFixed(1)) : 0,
         cacheHitRatePct: inputTokens > 0 ? Number(((cacheHitTokens / inputTokens) * 100).toFixed(1)) : 0
       },
       dailySeries: Array.from(dayMap.values()),
-      byApiKey: Array.from(byKeyMap.values()).sort((a, b) => b.costYuan - a.costYuan || b.requests - a.requests),
+      byApiKey: Array.from(byKeyMap.values()).sort(
+        (a, b) => b.requests - a.requests || b.savedTokens - a.savedTokens
+      ),
       byTool: Array.from(byToolMap.values())
         .map((t) => ({
           toolId: t.toolId,
           serverId: t.serverId,
           requests: t.requests,
           totalTokens: t.totalTokens,
+          savedTokens: t.savedTokens,
           costYuan: t.costYuan,
           avgLatencyMs: t.requests > 0 ? Number((t.totalLatencyMs / t.requests).toFixed(1)) : 0
         }))
