@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Activity,
   ChevronLeft,
   ChevronRight,
-  Crown,
-  KeyRound,
-  RefreshCw,
-  Sparkles
+  HelpCircle,
+  RefreshCw
 } from "lucide-react";
 import { apiFetch, getCurrentShanghaiMonth, shiftMonth } from "../lib/api";
 import type { PublicApiKey, PublicUser, UsageSummaryResponse } from "../types";
@@ -18,11 +15,22 @@ interface UsagePanelProps {
   refreshSignal: number;
 }
 
-type MetricTab = "cost" | "tokens" | "requests";
+type MetricTab = "tokens" | "requests" | "cost";
 
 function formatMonthLabel(monthKey: string): string {
   const [y, m] = monthKey.split("-");
   return `${y} 年 ${Number(m)} 月`;
+}
+
+function formatCompactAxis(val: number, isMoney: boolean): string {
+  if (isMoney) {
+    if (val === 0) return "0";
+    if (val >= 10) return val.toFixed(1);
+    return val.toFixed(3);
+  }
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (val >= 1_000) return `${Math.round(val / 1_000)}K`;
+  return String(Math.round(val));
 }
 
 export const UsagePanel: React.FC<UsagePanelProps> = ({
@@ -79,57 +87,155 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
   );
 
   const hoveredBucket = hoveredDate ? series.find((d) => d.date === hoveredDate) ?? null : null;
+  const isPro = user.subscription?.planId === "pro";
+
+  const chartTitle =
+    metricTab === "tokens"
+      ? "Tokens"
+      : metricTab === "requests"
+        ? "API 请求次数"
+        : "节省 LLM 成本（CNY）";
+
+  const chartHeadlineValue =
+    metricTab === "tokens"
+      ? (totals?.totalTokens ?? 0).toLocaleString()
+      : metricTab === "requests"
+        ? (totals?.requests ?? 0).toLocaleString()
+        : `¥${(totals?.savedYuan ?? 0).toFixed(4)}`;
 
   return (
-    <div className="space-y-6">
-      {/* DeepSeek-Style Page Header & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">用量信息</h1>
-          <p className="mt-1 text-xs text-slate-500">
-            按月统计当前账户（<span className="font-medium text-slate-700">{user.username}</span>）的订阅配额、API 请求量、路由压缩 Tokens 与为大模型节省的成本（北京时间 UTC+8）
-          </p>
-        </div>
+    <div className="space-y-0">
+      {/* Page H1 & Caption — mirroring DeepSeek ._15d4252 + .d9fb1802 */}
+      <h1 className="mb-2 text-[24px] font-semibold leading-[32px] tracking-tight text-[#f9fafb]">
+        用量信息
+      </h1>
+      <p className="mb-4 flex items-center gap-1.5 text-[14px] leading-[22px] text-[#adb2b8]">
+        <span>
+          所有日期均按 GMT+8 时间显示，当前账户{" "}
+          <span className="text-[#cfd3d6]">{user.username}</span>，路由与订阅数据实时同步。
+        </span>
+        <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[#81858c]" />
+      </p>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Month Switcher */}
-          <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white px-1 py-1 text-xs font-medium text-slate-700 shadow-sm">
-            <button
-              onClick={() => setMonth((m) => shiftMonth(m, -1))}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              aria-label="上一个月"
+      {/* Top 2-Column Account Summary Cards — mirroring DeepSeek .c6a5230d (462 x 104px cards) */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {/* Card 1: Wallet Balance + Plan Tag + White Capsule CTA */}
+        <div className="ds-card flex min-h-[104px] flex-col justify-between gap-3 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[14px] leading-[22px] text-[#f9fafb]">钱包余额</span>
+            <span
+              className={`inline-flex h-[24px] items-center gap-1.5 rounded-[4px] px-1.5 text-[11px] leading-[19.5px] ${
+                isPro ? "ds-tag-success" : "ds-tag-warn"
+              }`}
             >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <span className="min-w-[96px] text-center tabular-nums">{formatMonthLabel(month)}</span>
-            <button
-              onClick={() => setMonth((m) => shiftMonth(m, 1))}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              aria-label="下一个月"
-            >
-              <ChevronRight className="h-4 w-4" />
+              <span>
+                {isPro
+                  ? `专业版 ¥${(user.subscription?.monthlyPriceYuan ?? 16.6).toFixed(1)}/月 · 不限工具`
+                  : `基础版 ¥${(user.subscription?.monthlyPriceYuan ?? 7.9).toFixed(1)}/月 · ≤50 工具`}
+              </span>
+              <button
+                onClick={() => onNavigate("billing")}
+                className="underline underline-offset-2 hover:opacity-85"
+              >
+                去设置
+              </button>
+            </span>
+          </div>
+          <div className="flex items-end justify-between gap-4">
+            <div className="inline-flex items-baseline gap-1.5">
+              <span className="text-[29px] font-medium leading-[36px] text-[#f9fafb] tabular-nums">
+                ¥{user.balanceYuan.toFixed(2)}
+              </span>
+              <span className="text-[16px] leading-[24px] text-[#81858c]">CNY</span>
+            </div>
+            <button onClick={() => onNavigate("billing")} className="ds-btn-primary shrink-0">
+              {isPro ? "去续费" : "升级套餐"}
             </button>
           </div>
+        </div>
 
-          {/* API Key Filter */}
-          <select
-            value={apiKeyId}
-            onChange={(e) => setApiKeyId(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#4D6BFE] focus:outline-none"
-          >
-            <option value="all">全部 API Key</option>
-            <option value="__web__">Web 控制台实测</option>
-            {keys.map((k) => (
-              <option key={k.id} value={k.id}>
-                {k.name} ({k.keyPrefix})
-              </option>
-            ))}
-          </select>
+        {/* Card 2: Cumulative Saved LLM Cost */}
+        <div className="ds-card flex min-h-[104px] flex-col justify-between gap-3 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[14px] leading-[22px] text-[#f9fafb]">累计为大模型节省金额</span>
+            <span className="ds-tag-info inline-flex h-[22px] items-center rounded-[4px] px-1.5 text-[11px]">
+              套餐内路由调用 ¥0
+            </span>
+          </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="inline-flex items-baseline gap-1.5">
+              <span className="text-[29px] font-medium leading-[36px] text-[#f9fafb] tabular-nums">
+                ¥{user.totalSavedYuan.toFixed(4)}
+              </span>
+              <span className="text-[16px] leading-[24px] text-[#81858c]">CNY</span>
+            </div>
+            <span className="font-mono text-[12px] text-[#81858c] tabular-nums">
+              累计压缩 {user.totalSavedTokens.toLocaleString()} Tokens
+            </span>
+          </div>
+        </div>
+      </div>
 
+      {/* Horizontal Divider — mirroring DeepSeek #usage-board-divide */}
+      <div className="ds-divider my-9" />
+
+      {/* Filter Pill Toolbar — mirroring DeepSeek ._93420d0 */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Month Dimension Pill */}
+          <div className="ds-filter-pill">
+            <span className="text-[#adb2b8]">时间维度</span>
+            <span className="ds-filter-pill-sep" />
+            <div className="inline-flex items-center gap-1">
+              <button
+                onClick={() => setMonth((m) => shiftMonth(m, -1))}
+                className="rounded-md p-0.5 text-[#adb2b8] transition-colors hover:bg-white/[0.08] hover:text-[#f9fafb]"
+                aria-label="上一个月"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[88px] text-center text-[13px] text-[#f9fafb] tabular-nums">
+                {formatMonthLabel(month)}
+              </span>
+              <button
+                onClick={() => setMonth((m) => shiftMonth(m, 1))}
+                className="rounded-md p-0.5 text-[#adb2b8] transition-colors hover:bg-white/[0.08] hover:text-[#f9fafb]"
+                aria-label="下一个月"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* API Key Filter Pill */}
+          <label className="ds-filter-pill cursor-pointer">
+            <span className="text-[#adb2b8]">API Key</span>
+            <span className="ds-filter-pill-sep" />
+            <select
+              value={apiKeyId}
+              onChange={(e) => setApiKeyId(e.target.value)}
+              className="cursor-pointer bg-transparent pr-1 text-[13px] text-[#f9fafb] focus:outline-none"
+            >
+              <option value="all">全部</option>
+              <option value="__web__">Web 控制台实测</option>
+              {keys.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name} ({k.keyPrefix})
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {/* Right Actions — DeepSeek White Capsule CTA */}
+        <div className="flex items-center gap-2">
+          <button onClick={() => onNavigate("arena")} className="ds-btn-outlined">
+            在线实测
+          </button>
           <button
             onClick={() => void loadUsage()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+            className="ds-btn-primary"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             刷新
@@ -137,266 +243,240 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
         </div>
       </div>
 
-      {/* Top 4 DeepSeek Summary Metric Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="ds-card rounded-2xl p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>当前订阅套餐</span>
-            <Crown className="h-4 w-4 text-[#4D6BFE]" />
-          </div>
-          <div className="mt-2.5 flex items-baseline gap-2">
-            <span className="text-xl font-bold text-slate-900">
-              {user.subscription?.planId === "pro" ? "专业版" : "基础版"}
+      {/* 3-Column Monthly KPI Row — mirroring DeepSeek .c7197b0d (304 x 102px) */}
+      <div className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="ds-card flex min-h-[102px] flex-col justify-between gap-2 px-5 py-4">
+          <span className="text-[14px] leading-[22px] text-[#f9fafb]">本月节省金额</span>
+          <div className="inline-flex items-baseline gap-1.5">
+            <span className="text-[29px] font-medium leading-[36px] text-[#f9fafb] tabular-nums">
+              ¥{(totals?.savedYuan ?? 0).toFixed(4)}
             </span>
-            <span className="font-mono text-sm font-semibold text-[#4D6BFE]">
-              ¥{(user.subscription?.monthlyPriceYuan ?? 7.9).toFixed(1)}/月
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-center justify-between text-xs">
-            <span className="text-slate-500">
-              {user.subscription?.maxMountedTools ? `≤ ${user.subscription.maxMountedTools} 工具` : "> 50 工具不限"}
-            </span>
-            <button
-              onClick={() => onNavigate("billing")}
-              className="font-medium text-[#4D6BFE] hover:underline"
-            >
-              升级 / 续费 →
-            </button>
+            <span className="text-[16px] leading-[24px] text-[#81858c]">CNY</span>
           </div>
         </div>
 
-        <div className="ds-card rounded-2xl p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>本月为大模型省下</span>
-            <Sparkles className="h-4 w-4 text-emerald-600" />
+        <div className="ds-card flex min-h-[102px] flex-col justify-between gap-2 px-5 py-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[14px] leading-[22px] text-[#f9fafb]">API 请求次数</span>
+            <span className="text-[11px] text-[#81858c] tabular-nums">
+              路由 {totals?.searchRequests ?? 0} · 执行 {totals?.callRequests ?? 0}
+            </span>
           </div>
-          <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-emerald-600">
-            ¥{(totals?.savedYuan ?? 0).toFixed(4)}
-          </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            净省 {(totals?.savedTokens ?? 0).toLocaleString()} Tokens · 套餐内调用 ¥0
-          </div>
-        </div>
-
-        <div className="ds-card rounded-2xl p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>当月 API 请求数</span>
-            <Activity className="h-4 w-4 text-[#4D6BFE]" />
-          </div>
-          <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            {(totals?.requests ?? 0).toLocaleString()}
-            <span className="ml-1 text-xs font-normal text-slate-400">次</span>
-          </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            语义路由 {totals?.searchRequests ?? 0} 次 · 工具执行 {totals?.callRequests ?? 0} 次
+          <div className="inline-flex items-baseline gap-1.5">
+            <span className="text-[29px] font-medium leading-[36px] text-[#f9fafb] tabular-nums">
+              {(totals?.requests ?? 0).toLocaleString()}
+            </span>
+            <span className="text-[16px] leading-[24px] text-[#81858c]">次</span>
           </div>
         </div>
 
-        <div className="ds-card rounded-2xl p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>当月路由处理 Tokens</span>
-            <KeyRound className="h-4 w-4 text-[#4D6BFE]" />
+        <div className="ds-card flex min-h-[102px] flex-col justify-between gap-2 px-5 py-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[14px] leading-[22px] text-[#f9fafb]">Tokens</span>
+            <span className="text-[11px] text-[#4ed17e] tabular-nums">
+              缓存命中 {totals?.cacheHitRatePct ?? 0}%
+            </span>
           </div>
-          <div className="mt-2.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            {(totals?.totalTokens ?? 0).toLocaleString()}
-          </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            前缀缓存命中 <span className="font-medium text-emerald-600">{totals?.cacheHitRatePct ?? 0}%</span> · 钱包余额 ¥
-            {user.balanceYuan.toFixed(2)}
+          <div className="inline-flex items-baseline gap-1.5">
+            <span className="text-[29px] font-medium leading-[36px] text-[#f9fafb] tabular-nums">
+              {(totals?.totalTokens ?? 0).toLocaleString()}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* DeepSeek Signature Daily Bar Chart Card */}
-      <div className="ds-card rounded-2xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
-          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
+      {/* Main Chart Card — mirroring DeepSeek ._5102d79 / ._89c6236 */}
+      <div className="ds-card mb-8 px-5 pb-4 pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-baseline gap-2.5">
+            <span className="text-[14px] font-medium text-[#f9fafb]">{chartTitle}</span>
+            <span className="text-[14px] text-[#adb2b8] tabular-nums">{chartHeadlineValue}</span>
+          </div>
+
+          {/* DeepSeek Dark Chart Pill Segmented Control (.f3e4fe36) */}
+          <div className="inline-flex items-center gap-0.5 rounded-full bg-[#1b1b1c] p-[3px]">
             {(
               [
-                { id: "tokens", label: "Tokens 流量" },
-                { id: "requests", label: "API 请求数" },
-                { id: "cost", label: "节省 LLM 成本 (¥)" }
+                { id: "tokens", label: "Tokens" },
+                { id: "requests", label: "API 请求" },
+                { id: "cost", label: "节省金额" }
               ] as const
             ).map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setMetricTab(tab.id)}
-                className={`rounded-lg px-3.5 py-1.5 transition ${
+                className={`h-[24px] rounded-full px-3 text-[11px] transition-colors ${
                   metricTab === tab.id
-                    ? "bg-white text-[#4D6BFE] shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-[#2c2c2e] font-medium text-[#f9fafb]"
+                    : "text-[#adb2b8] hover:bg-white/[0.08] hover:text-[#f9fafb]"
                 }`}
               >
                 {tab.label}
               </button>
             ))}
           </div>
-
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
-            {metricTab === "tokens" ? (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm bg-[#4D6BFE]" /> 输入 / 缓存未命中
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm bg-[#10B981]" /> 前缀 KV-Cache 命中
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm bg-[#93C5FD]" /> 净裁剪输出
-                </span>
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-[#4D6BFE]" />
-                {metricTab === "cost" ? "每日为大模型节省金额（人民币元）" : "每日 MCP / 控制台请求次数"}
-              </span>
-            )}
-          </div>
         </div>
 
-        {/* Hover Summary Bar */}
-        <div className="mt-3 flex min-h-[28px] flex-wrap items-center justify-between text-xs">
+        {/* Legend & Hover Telemetry Strip */}
+        <div className="mt-3 flex min-h-[28px] flex-wrap items-center justify-between gap-2 text-[12px]">
           {hoveredBucket ? (
-            <div className="flex flex-wrap items-center gap-4 rounded-lg bg-[#EEF2FF]/70 px-3 py-1.5 text-slate-700 tabular-nums">
-              <span className="font-semibold text-[#4D6BFE]">{hoveredBucket.date}</span>
-              <span>消费：¥{hoveredBucket.costYuan.toFixed(5)}</span>
+            <div className="flex flex-wrap items-center gap-4 rounded-lg bg-[#232324] px-3 py-1 text-[#cfd3d6] tabular-nums">
+              <span className="font-medium text-[#60b3fe]">{hoveredBucket.date}</span>
               <span>请求：{hoveredBucket.requests} 次</span>
-              <span>输入：{hoveredBucket.inputTokens.toLocaleString()} tok（缓存命中 {hoveredBucket.cacheHitTokens.toLocaleString()}）</span>
-              <span>输出：{hoveredBucket.outputTokens.toLocaleString()} tok</span>
-              <span className="text-emerald-600">节省：¥{hoveredBucket.savedYuan.toFixed(5)}</span>
+              <span>
+                输入：{hoveredBucket.inputTokens.toLocaleString()}（命中{" "}
+                {hoveredBucket.cacheHitTokens.toLocaleString()}）
+              </span>
+              <span>输出：{hoveredBucket.outputTokens.toLocaleString()}</span>
+              <span className="text-[#4ed17e]">节省：¥{hoveredBucket.savedYuan.toFixed(5)}</span>
             </div>
           ) : (
-            <span className="text-slate-400">
-              将鼠标悬停在下方柱状图任意日期上查看当日计费、缓存命中与 Token 详情
-            </span>
+            <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#81858c]">
+              {metricTab === "tokens" ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-[#0c70f3]" /> 输入 / 缓存未命中
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-[#3b82f6]" /> 前缀 KV-Cache 命中
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-[#a0dcfd]" /> 净裁剪输出
+                  </span>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-[3px] bg-[#3b82f6]" />
+                  {metricTab === "cost" ? "每日为大模型节省金额（CNY）" : "每日 MCP / 控制台请求次数"}
+                </span>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Clean Responsive Daily Vertical Bar Chart */}
-        <div className="mt-4 overflow-x-auto pb-2">
-          <div className="min-w-[640px]">
-            <div className="relative flex h-56 items-end gap-1.5 border-b border-slate-200 px-2 pt-6">
-              {/* Subtle dashed grid lines */}
-              {[0.25, 0.5, 0.75, 1].map((frac) => (
-                <div
-                  key={frac}
-                  className="pointer-events-none absolute left-0 right-0 border-t border-dashed border-slate-100"
-                  style={{ bottom: `${frac * 100}%` }}
-                >
-                  <span className="absolute -top-2.5 left-0 bg-white pr-1.5 font-mono text-[10px] text-slate-400">
-                    {metricTab === "cost"
-                      ? `¥${(maxVal * frac).toFixed(3)}`
-                      : Math.round(maxVal * frac).toLocaleString()}
-                  </span>
-                </div>
-              ))}
+        {/* DeepSeek Style Dark Bar Chart (grid stroke rgba(255,255,255,0.12), tick #969696) */}
+        <div className="mt-4 overflow-x-auto pb-1">
+          <div className="min-w-[600px]">
+            <div className="flex items-stretch">
+              {/* Y-Axis Labels (0, mid, max) */}
+              <div className="flex w-11 shrink-0 flex-col justify-between pb-[1px] pr-2 text-left text-[12px] text-[#969696] tabular-nums">
+                <span>{formatCompactAxis(maxVal, metricTab === "cost")}</span>
+                <span>{formatCompactAxis(maxVal / 2, metricTab === "cost")}</span>
+                <span>0</span>
+              </div>
 
-              {series.map((d) => {
-                const v = getPrimaryVal(d);
-                const heightPct = v > 0 ? Math.max(4, Math.min(100, (v / maxVal) * 100)) : 0;
-                const isHovered = hoveredDate === d.date;
+              {/* Plot Area */}
+              <div className="relative flex h-[230px] flex-1 items-end gap-1.5 border-b border-white/[0.12] px-1">
+                {/* 3 Horizontal Gridlines matching DeepSeek SVG */}
+                <div className="pointer-events-none absolute left-0 right-0 top-0 border-t border-white/[0.12]" />
+                <div className="pointer-events-none absolute left-0 right-0 top-1/2 border-t border-white/[0.12]" />
 
-                // Stacked token proportions when metricTab === "tokens"
-                const totalTok = Math.max(1, d.totalTokens);
-                const cacheMissTok = Math.max(0, d.inputTokens - d.cacheHitTokens);
-                const outPct = (d.outputTokens / totalTok) * 100;
-                const hitPct = (d.cacheHitTokens / totalTok) * 100;
-                const missPct = (cacheMissTok / totalTok) * 100;
+                {series.map((d) => {
+                  const v = getPrimaryVal(d);
+                  const heightPct = v > 0 ? Math.max(3, Math.min(100, (v / maxVal) * 100)) : 0;
+                  const isHovered = hoveredDate === d.date;
 
-                return (
-                  <div
-                    key={d.date}
-                    onMouseEnter={() => setHoveredDate(d.date)}
-                    onMouseLeave={() => setHoveredDate(null)}
-                    className="group relative flex h-full flex-1 flex-col items-center justify-end"
-                  >
+                  const totalTok = Math.max(1, d.totalTokens);
+                  const cacheMissTok = Math.max(0, d.inputTokens - d.cacheHitTokens);
+                  const outPct = (d.outputTokens / totalTok) * 100;
+                  const hitPct = (d.cacheHitTokens / totalTok) * 100;
+                  const missPct = (cacheMissTok / totalTok) * 100;
+
+                  return (
                     <div
-                      className={`flex w-full max-w-[18px] flex-col justify-end overflow-hidden rounded-t-md transition-all ${
-                        isHovered ? "ring-2 ring-[#4D6BFE]/40" : ""
-                      }`}
-                      style={{ height: `${heightPct}%` }}
+                      key={d.date}
+                      onMouseEnter={() => setHoveredDate(d.date)}
+                      onMouseLeave={() => setHoveredDate(null)}
+                      className="relative flex h-full flex-1 flex-col items-center justify-end"
                     >
-                      {metricTab === "tokens" && v > 0 ? (
-                        <>
-                          <div style={{ height: `${outPct}%` }} className="w-full bg-[#93C5FD]" />
-                          <div style={{ height: `${hitPct}%` }} className="w-full bg-[#10B981]" />
-                          <div style={{ height: `${missPct}%` }} className="w-full bg-[#4D6BFE]" />
-                        </>
-                      ) : (
-                        <div
-                          className={`h-full w-full ${
-                            isHovered ? "bg-[#3B57E8]" : "bg-[#4D6BFE]"
-                          }`}
-                        />
-                      )}
+                      <div
+                        className={`flex w-full max-w-[16px] flex-col justify-end overflow-hidden rounded-t-[4px] transition-all ${
+                          isHovered ? "brightness-110 ring-1 ring-[#60b3fe]/60" : ""
+                        }`}
+                        style={{ height: `${heightPct}%` }}
+                      >
+                        {metricTab === "tokens" && v > 0 ? (
+                          <>
+                            <div style={{ height: `${outPct}%` }} className="w-full bg-[#a0dcfd]" />
+                            <div style={{ height: `${hitPct}%` }} className="w-full bg-[#3b82f6]" />
+                            <div style={{ height: `${missPct}%` }} className="w-full bg-[#0c70f3]" />
+                          </>
+                        ) : (
+                          <div
+                            className={`h-full w-full ${
+                              isHovered ? "bg-[#60b3fe]" : "bg-[#3b82f6]"
+                            }`}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
 
-            {/* X-axis Day Labels */}
-            <div className="mt-2 flex items-center gap-1.5 px-2">
-              {series.map((d, idx) => (
-                <div key={d.date} className="flex-1 text-center font-mono text-[10px] text-slate-400">
-                  {idx === 0 || (idx + 1) % 5 === 0 || idx === series.length - 1 ? d.dayLabel : ""}
-                </div>
-              ))}
+            {/* X-axis Labels (DeepSeek-style single-line spaced ticks) */}
+            <div className="mt-2.5 flex items-center pl-11">
+              <div className="flex flex-1 items-center justify-between px-1 text-[11px] text-[#969696] tabular-nums">
+                {[0, Math.floor((series.length - 1) / 3), Math.floor(((series.length - 1) * 2) / 3), series.length - 1]
+                  .filter((idx, pos, arr) => series[idx] && arr.indexOf(idx) === pos)
+                  .map((idx) => (
+                    <span key={series[idx].date} className="whitespace-nowrap">
+                      {series[idx].dayLabel.replace("-", "/")}
+                    </span>
+                  ))}
+              </div>
             </div>
           </div>
         </div>
 
         {(totals?.requests ?? 0) === 0 && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-            <span>本月暂无调用记录。你可以先创建 Bearer API Key 接入 MCP 客户端，或在在线实测台发起一次测试调用。</span>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#232324] px-4 py-3 text-xs text-[#adb2b8]">
+            <span>
+              本月暂无调用记录。你可以创建 Bearer API Key 接入外部 MCP 客户端，或在在线实测台测试一次。
+            </span>
             <div className="flex gap-2">
-              <button
-                onClick={() => onNavigate("keys")}
-                className="rounded-lg bg-[#4D6BFE] px-3 py-1.5 font-medium text-white hover:bg-[#3B57E8]"
-              >
-                去创建 API Key
+              <button onClick={() => onNavigate("keys")} className="ds-btn-primary !h-8 !text-xs">
+                创建 API key
               </button>
-              <button
-                onClick={() => onNavigate("arena")}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
-              >
-                在线实测一次
+              <button onClick={() => onNavigate("arena")} className="ds-btn-outlined !h-8 !text-xs">
+                在线实测
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Per-Key & Top-Tools Breakdown */}
-      <div className="grid gap-5 lg:grid-cols-2">
-        <div className="ds-card rounded-2xl p-5">
-          <h3 className="text-sm font-semibold text-slate-900">按 API Key 消费汇总</h3>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-xs">
+      {/* Per-Key & Top-Tools Breakdown — DeepSeek 2-column section */}
+      <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div>
+          <h2 className="mb-3 text-[16px] font-semibold text-[#f9fafb]">按 API Key 用量汇总</h2>
+          <div className="ds-table-wrap overflow-x-auto">
+            <table className="ds-table">
               <thead>
-                <tr className="border-b border-slate-100 text-slate-400">
-                  <th className="py-2 pr-3 font-medium">API Key / 来源</th>
-                  <th className="py-2 pr-3 font-medium text-right">请求次数</th>
-                  <th className="py-2 pr-3 font-medium text-right">处理 Tokens</th>
-                  <th className="py-2 font-medium text-right">为 LLM 节省</th>
+                <tr>
+                  <th>API Key / 来源</th>
+                  <th className="text-right">请求次数</th>
+                  <th className="text-right">Tokens</th>
+                  <th className="text-right">节省金额</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
+              <tbody className="tabular-nums">
                 {(data?.byApiKey ?? []).length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-slate-400">
+                    <td colSpan={4} className="py-8 text-center text-[#81858c]">
                       暂无本月数据
                     </td>
                   </tr>
                 ) : (
                   (data?.byApiKey ?? []).map((row) => (
-                    <tr key={row.apiKeyId} className="hover:bg-slate-50">
-                      <td className="py-2.5 pr-3 font-medium text-slate-800">{row.apiKeyName}</td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-600">{row.requests}</td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
+                    <tr key={row.apiKeyId}>
+                      <td className="font-medium text-[#f9fafb]">{row.apiKeyName}</td>
+                      <td className="text-right font-mono text-[#cfd3d6]">{row.requests}</td>
+                      <td className="text-right font-mono text-[#cfd3d6]">
                         {row.totalTokens.toLocaleString()}
                       </td>
-                      <td className="py-2.5 text-right font-mono font-semibold text-emerald-600">
+                      <td className="text-right font-mono font-medium text-[#4ed17e]">
                         ¥{row.savedYuan.toFixed(4)}
                       </td>
                     </tr>
@@ -407,37 +487,39 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
           </div>
         </div>
 
-        <div className="ds-card rounded-2xl p-5">
-          <h3 className="text-sm font-semibold text-slate-900">高频调用工具排行（Top Tools）</h3>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-xs">
+        <div>
+          <h2 className="mb-3 text-[16px] font-semibold text-[#f9fafb]">高频调用工具排行</h2>
+          <div className="ds-table-wrap overflow-x-auto">
+            <table className="ds-table">
               <thead>
-                <tr className="border-b border-slate-100 text-slate-400">
-                  <th className="py-2 pr-3 font-medium">工具 ID</th>
-                  <th className="py-2 pr-3 font-medium text-right">调用次数</th>
-                  <th className="py-2 pr-3 font-medium text-right">均耗时</th>
-                  <th className="py-2 font-medium text-right">处理 Tokens</th>
+                <tr>
+                  <th>工具 ID</th>
+                  <th className="text-right">调用次数</th>
+                  <th className="text-right">均耗时</th>
+                  <th className="text-right">Tokens</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
+              <tbody className="tabular-nums">
                 {(data?.byTool ?? []).length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-slate-400">
+                    <td colSpan={4} className="py-8 text-center text-[#81858c]">
                       暂无本月数据
                     </td>
                   </tr>
                 ) : (
                   (data?.byTool ?? []).slice(0, 8).map((row) => (
-                    <tr key={row.toolId} className="hover:bg-slate-50">
-                      <td className="py-2.5 pr-3">
-                        <div className="font-mono font-medium text-[#4D6BFE]">{row.toolId}</div>
-                        <div className="text-[11px] text-slate-400">{row.serverId}</div>
+                    <tr key={row.toolId}>
+                      <td>
+                        <div className="font-mono text-[12px] font-medium text-[#679efe]">
+                          {row.toolId}
+                        </div>
+                        <div className="text-[11px] text-[#81858c]">{row.serverId}</div>
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-700">{row.requests}</td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-500">
+                      <td className="text-right font-mono text-[#f9fafb]">{row.requests}</td>
+                      <td className="text-right font-mono text-[#adb2b8]">
                         {row.avgLatencyMs}ms
                       </td>
-                      <td className="py-2.5 text-right font-mono font-semibold text-slate-700">
+                      <td className="text-right font-mono text-[#cfd3d6]">
                         {row.totalTokens.toLocaleString()}
                       </td>
                     </tr>
@@ -450,61 +532,61 @@ export const UsagePanel: React.FC<UsagePanelProps> = ({
       </div>
 
       {/* Detailed Recent Calls Table */}
-      <div className="ds-card rounded-2xl p-5">
+      <div>
         <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900">近期调用计费明细（仅当前账号可见）</h3>
-          <span className="text-xs text-slate-400">最多展示最近 50 条</span>
+          <h2 className="text-[16px] font-semibold text-[#f9fafb]">近期调用明细</h2>
+          <span className="text-[12px] text-[#81858c]">仅当前账号可见 · 最多展示最近 50 条</span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+        <div className="ds-table-wrap overflow-x-auto">
+          <table className="ds-table">
             <thead>
-              <tr className="border-b border-slate-100 text-slate-400">
-                <th className="py-2 pr-3 font-medium">时间</th>
-                <th className="py-2 pr-3 font-medium">API Key / 通道</th>
-                <th className="py-2 pr-3 font-medium">工具 / 动作</th>
-                <th className="py-2 pr-3 font-medium text-right">输入 (缓存命中)</th>
-                <th className="py-2 pr-3 font-medium text-right">净输出</th>
-                <th className="py-2 pr-3 font-medium text-right">套餐计费</th>
-                <th className="py-2 pr-3 font-medium text-right">延迟</th>
-                <th className="py-2 font-medium text-right">状态</th>
+              <tr>
+                <th>时间</th>
+                <th>API Key / 通道</th>
+                <th>工具 / 动作</th>
+                <th className="text-right">输入 (命中)</th>
+                <th className="text-right">净输出</th>
+                <th className="text-right">计费</th>
+                <th className="text-right">延迟</th>
+                <th className="text-right">状态</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 tabular-nums">
+            <tbody className="tabular-nums">
               {(data?.recentLogs ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-10 text-center text-[#81858c]">
                     暂无调用记录
                   </td>
                 </tr>
               ) : (
                 (data?.recentLogs ?? []).map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-500">
+                  <tr key={log.id}>
+                    <td className="whitespace-nowrap font-mono text-[12px] text-[#adb2b8]">
                       {new Date(log.timestamp).toLocaleString()}
                     </td>
-                    <td className="py-2.5 pr-3 text-slate-700">{log.apiKeyName}</td>
-                    <td className="py-2.5 pr-3 font-mono font-medium text-slate-900">{log.toolId}</td>
-                    <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
+                    <td className="whitespace-nowrap text-[#cfd3d6]">{log.apiKeyName}</td>
+                    <td className="font-mono text-[12px] text-[#f9fafb]">{log.toolId}</td>
+                    <td className="whitespace-nowrap text-right font-mono text-[#cfd3d6]">
                       {log.inputTokens.toLocaleString()}
                       {log.cacheHitTokens > 0 && (
-                        <span className="ml-1 text-emerald-600">({log.cacheHitTokens})</span>
+                        <span className="ml-1 text-[#4ed17e]">({log.cacheHitTokens})</span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
+                    <td className="text-right font-mono text-[#cfd3d6]">
                       {log.outputTokens.toLocaleString()}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono text-emerald-600">
+                    <td className="whitespace-nowrap text-right font-mono text-[#4ed17e]">
                       套餐内 ¥0
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono text-slate-500">{log.latencyMs}ms</td>
-                    <td className="py-2.5 text-right">
+                    <td className="text-right font-mono text-[#adb2b8]">{log.latencyMs}ms</td>
+                    <td className="whitespace-nowrap text-right">
                       <span
-                        className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        className={`inline-flex h-[21px] items-center rounded-[10px] px-2 text-[11px] font-medium ${
                           log.status === "ok"
-                            ? "bg-emerald-50 text-emerald-700"
+                            ? "ds-tag-success"
                             : log.status === "validation_blocked"
-                              ? "bg-amber-50 text-amber-700"
-                              : "bg-rose-50 text-rose-700"
+                              ? "ds-tag-warn"
+                              : "ds-tag-error"
                         }`}
                       >
                         {log.status === "ok"

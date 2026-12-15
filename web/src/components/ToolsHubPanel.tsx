@@ -229,11 +229,11 @@ function openOAuthLoadingPopup(): Window | null {
     try {
       popup.document.write(
         `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>正在连接 OAuth 认证…</title></head>
-<body style="font-family:system-ui,sans-serif;background:#f7f8fa;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+<body style="font-family:system-ui,sans-serif;background:#151517;color:#f9fafb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
 <div style="text-align:center;padding:24px">
-<div style="width:36px;height:36px;border:3px solid #e2e8f0;border-top-color:#4d6bfe;border-radius:50%;margin:0 auto 14px;animation:spin .8s linear infinite"></div>
+<div style="width:36px;height:36px;border:3px solid #353638;border-top-color:#3b82f6;border-radius:50%;margin:0 auto 14px;animation:spin .8s linear infinite"></div>
 <div style="font-size:15px;font-weight:600">正在拉起 OAuth 认证页面…</div>
-<div style="font-size:12px;color:#64748b;margin-top:6px">正在探测 MCP 服务端 OAuth 元数据并完成客户端握手</div>
+<div style="font-size:12px;color:#adb2b8;margin-top:6px">正在探测 MCP 服务端 OAuth 元数据并完成客户端握手</div>
 </div>
 <style>@keyframes spin{to{transform:rotate(360deg)}}</style>
 </body></html>`
@@ -1184,29 +1184,26 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Page Header — DeepSeek H1 + Only Two Creation Buttons: Upload Package & Add HTTP MCP */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="mb-2 text-[24px] font-semibold leading-[32px] tracking-tight text-[#f9fafb]">
             我的 Profile 与 MCP 托管
           </h1>
-          <p className="mt-1 text-xs text-slate-500">
-            每个账号拥有独立的 Linux 隔离 Profile 空间，支持上传自有 MCP 包（.zip / .tar.gz / .js / .py）一键托管，或接入远程 HTTP / OAuth 2.1 服务
+          <p className="text-[14px] leading-[22px] text-[#adb2b8]">
+            每个账号拥有独立的隔离 Profile 空间，支持上传自有 MCP 包（.zip / .tar.gz / .js / .py）一键托管，或接入远程 HTTP / OAuth 2.1 服务。
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={() => setActiveSubTab("packages")}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2.5 text-xs font-semibold text-[#4D6BFE] transition hover:bg-indigo-100"
+            className="ds-btn-outlined"
           >
             <Upload className="h-4 w-4" />
             上传 MCP 包
           </button>
-          <button
-            onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]"
-          >
+          <button onClick={() => openCreateModal()} className="ds-btn-primary">
             <Globe className="h-4 w-4" />
             添加 HTTP MCP
           </button>
@@ -1215,45 +1212,46 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
       {/* Per-User Isolated Profile Status Strip */}
       {profile && (
-        <div className="ds-card rounded-2xl p-4">
+        <div className="ds-card px-5 py-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3 text-xs">
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#EEF2FF] px-2.5 py-1 font-mono font-semibold text-[#4D6BFE]">
+              <span className="ds-tag-info inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 font-mono font-medium">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Profile: {profile.profileId}
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
+              <span className="ds-tag-success inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[11px] font-medium">
                 {profile.isolationLevel === "linux_bwrap_namespace"
                   ? "Linux Namespace (bwrap) 强隔离"
                   : `Profile 沙箱隔离 (${profile.platform})`}
               </span>
-              <span className="inline-flex items-center gap-1 font-mono text-slate-600">
-                <Crown className="h-3.5 w-3.5 text-[#4D6BFE]" />
+              <span className="inline-flex items-center gap-1.5 font-mono text-[#cfd3d6]">
+                <Crown className="h-3.5 w-3.5 text-[#f59e0b]" />
                 工具配额：{profile.toolQuota.mountedToolsCount} /{" "}
                 {profile.toolQuota.maxMountedTools ?? "不限"}
                 {profile.toolQuota.planId === "starter" && (
                   <button
                     onClick={() => onNavigateBilling?.()}
-                    className="ml-1 font-sans text-[11px] font-semibold text-[#4D6BFE] hover:underline"
+                    className="ml-1 font-sans text-[11px] font-medium text-[#679efe] underline underline-offset-2 hover:opacity-85"
                   >
                     升级专业版
                   </button>
                 )}
               </span>
-              <span className="inline-flex items-center gap-1 font-mono text-slate-600">
-                <HardDrive className="h-3.5 w-3.5 text-slate-400" />
+              <span className="inline-flex items-center gap-1.5 font-mono text-[#adb2b8]">
+                <HardDrive className="h-3.5 w-3.5 text-[#81858c]" />
                 空间：{(profile.storage.usedBytes / (1024 * 1024)).toFixed(1)} /{" "}
-                {Math.round(profile.storage.quotaBytes / (1024 * 1024))} MB（{profile.storage.packageCount} 包）
+                {Math.round(profile.storage.quotaBytes / (1024 * 1024))} MB（
+                {profile.storage.packageCount} 包）
               </span>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#232324] px-3.5 py-1.5 text-xs text-[#cfd3d6]">
               <input
                 type="checkbox"
                 checked={profile.settings.includeBuiltinTools}
                 disabled={busyId === "profile-settings"}
                 onChange={() => void handleToggleIncludeBuiltin()}
-                className="accent-[#4D6BFE]"
+                className="accent-[#3b82f6]"
               />
               <span>路由时混入内置演示工具</span>
             </label>
@@ -1261,62 +1259,57 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
         </div>
       )}
 
-      {/* Sub-Navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
+      {/* Sub-Navigation Tabs — DeepSeek .ds-segmented */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="ds-segmented">
           <button
             onClick={() => setActiveSubTab("custom")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 transition ${
-              activeSubTab === "custom"
-                ? "bg-white text-[#4D6BFE] shadow-sm"
-                : "text-slate-600 hover:text-slate-900"
+            className={`ds-segmented-btn ${
+              activeSubTab === "custom" ? "ds-segmented-btn--active" : ""
             }`}
           >
             <Lock className="h-3.5 w-3.5" />
             已挂载 MCP
-            <span className="rounded-full bg-[#EEF2FF] px-1.5 py-0.2 font-mono text-[11px] text-[#4D6BFE]">
+            <span className="rounded-full bg-white/[0.1] px-1.5 font-mono text-[11px] text-[#cfd3d6]">
               {customServers.length}
             </span>
           </button>
           <button
             onClick={() => setActiveSubTab("packages")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 transition ${
-              activeSubTab === "packages"
-                ? "bg-white text-[#4D6BFE] shadow-sm"
-                : "text-slate-600 hover:text-slate-900"
+            className={`ds-segmented-btn ${
+              activeSubTab === "packages" ? "ds-segmented-btn--active" : ""
             }`}
           >
             <FolderArchive className="h-3.5 w-3.5" />
             上传 MCP 包到 Profile
-            <span className="rounded-full bg-[#EEF2FF] px-1.5 py-0.2 font-mono text-[11px] text-[#4D6BFE]">
+            <span className="rounded-full bg-white/[0.1] px-1.5 font-mono text-[11px] text-[#cfd3d6]">
               {profile?.packages.length ?? 0}
             </span>
           </button>
           <button
             onClick={() => setActiveSubTab("builtin")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 transition ${
-              activeSubTab === "builtin"
-                ? "bg-white text-[#4D6BFE] shadow-sm"
-                : "text-slate-600 hover:text-slate-900"
+            className={`ds-segmented-btn ${
+              activeSubTab === "builtin" ? "ds-segmented-btn--active" : ""
             }`}
           >
             <Server className="h-3.5 w-3.5" />
             内置演示库
-            <span className="rounded-full bg-slate-200/80 px-1.5 py-0.2 font-mono text-[11px] text-slate-600">
+            <span className="rounded-full bg-white/[0.1] px-1.5 font-mono text-[11px] text-[#cfd3d6]">
               {packs?.totalTools ?? 0}
             </span>
           </button>
         </div>
 
         {(activeSubTab === "custom" || activeSubTab === "packages") && (
-          <div className="flex items-center gap-2 text-xs text-slate-500">
+          <div className="flex items-center gap-3 text-xs text-[#adb2b8]">
             <span>
-              已启用私有工具：<strong className="font-mono text-[#4D6BFE]">{totalCustomTools}</strong> 个
+              已启用私有工具：
+              <strong className="font-mono text-[#f9fafb]">{totalCustomTools}</strong> 个
             </span>
             <button
               onClick={() => void loadCustomServers()}
               disabled={loadingCustom}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+              className="ds-btn-outlined !h-8 !px-3 !text-xs"
             >
               <RefreshCw className={`h-3 w-3 ${loadingCustom ? "animate-spin" : ""}`} />
               刷新
@@ -1327,12 +1320,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
       {notice && (
         <div
-          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+          className={`flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-xs ${
             notice.type === "error"
-              ? "border-rose-200 bg-rose-50 text-rose-700"
+              ? "ds-tag-error"
               : notice.type === "success"
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-[#C7D2FE] bg-[#EEF2FF] text-slate-800"
+                ? "ds-tag-success"
+                : "ds-tag-info"
           }`}
         >
           <div className="flex items-start gap-2">
@@ -1341,7 +1334,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             ) : notice.type === "success" ? (
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
             ) : (
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
             )}
             <div className="flex flex-wrap items-center gap-2.5 leading-relaxed">
               <span>{notice.text}</span>
@@ -1350,7 +1343,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   href={notice.actionUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3B57E8]"
+                  className="ds-btn-primary !h-7 !px-3 !text-[11px]"
                 >
                   <ExternalLink className="h-3 w-3" />
                   {notice.actionLabel || "前往 OAuth 认证"}
@@ -1359,7 +1352,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               {notice.upgradeOAuthServer && (
                 <button
                   onClick={() => void handleOAuthStart(notice.upgradeOAuthServer!)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3B57E8]"
+                  className="ds-btn-primary !h-7 !px-3 !text-[11px]"
                 >
                   <ExternalLink className="h-3 w-3" />
                   立即拉起 OAuth 登录认证
@@ -1368,7 +1361,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               {notice.requiresProUpgrade && onNavigateBilling && (
                 <button
                   onClick={onNavigateBilling}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3B57E8]"
+                  className="ds-btn-primary !h-7 !px-3 !text-[11px]"
                 >
                   <Crown className="h-3 w-3" />
                   去升级专业版（¥16.6/月）
@@ -1376,7 +1369,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               )}
             </div>
           </div>
-          <button onClick={() => setNotice(null)} className="shrink-0 opacity-60 hover:opacity-100">
+          <button onClick={() => setNotice(null)} className="shrink-0 opacity-70 hover:opacity-100">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -1387,48 +1380,48 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       {/* ================================================================= */}
       {activeSubTab === "custom" && (
         <div className="space-y-4">
-          {/* Security & Tenant Isolation Banner */}
-          <div className="flex items-start gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF]/60 px-4 py-3 text-xs text-slate-700">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
+          {/* Subtle Dark Security & Tenant Isolation Notice */}
+          <div className="flex items-start gap-3 rounded-2xl bg-[#232324] px-4 py-3.5 text-xs text-[#adb2b8] ring-1 ring-white/[0.06]">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#679efe]" />
             <div className="leading-relaxed">
-              <strong className="text-slate-900">严格多租户隔离托管：</strong>
+              <strong className="text-[#f9fafb]">严格多租户隔离托管：</strong>
               您上传到独立 Profile 沙箱的 MCP 包与接入的远程{" "}
-              <code className="rounded bg-white px-1 py-0.5 font-mono">HTTP / SSE</code> MCP 服务均仅归属当前账号，
+              <code className="ds-inline-code">HTTP / SSE</code> MCP 服务均仅归属当前账号，
               Bearer 密钥与 OAuth 令牌采用 AES-256-GCM 加密保存。同步后的工具会自动热写入您的专属语义路由索引，
-              通过 <code className="rounded bg-white px-1 py-0.5 font-mono">/mcp</code> 携带您的 API Key 即可搜索并调用，其他成员完全不可见。
+              通过 <code className="ds-inline-code">/mcp</code> 携带您的 API Key 即可搜索并调用，其他成员完全不可见。
             </div>
           </div>
 
           {customServers.length === 0 ? (
-            <div className="ds-card rounded-2xl p-10 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EEF2FF] text-[#4D6BFE]">
+            <div className="ds-card p-10 text-center">
+              <div className="ds-tag-info mx-auto flex h-12 w-12 items-center justify-center rounded-2xl">
                 <Plus className="h-6 w-6" />
               </div>
-              <h3 className="mt-4 text-base font-semibold text-slate-900">尚未托管任何私有 MCP 服务</h3>
-              <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500">
+              <h3 className="mt-4 text-base font-semibold text-[#f9fafb]">
+                尚未托管任何私有 MCP 服务
+              </h3>
+              <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-[#adb2b8]">
                 可上传自有 MCP 压缩包或脚本到您的独立 Profile 沙箱一键托管，或直接接入远程{" "}
-                <code className="font-mono text-slate-700">Streamable HTTP / SSE</code> 端点（原生支持{" "}
-                <strong>Bearer Token</strong> 与 <strong>OAuth 2.0 / 2.1</strong> 鉴权）。
+                <code className="ds-inline-code">Streamable HTTP / SSE</code> 端点（原生支持{" "}
+                <strong className="text-[#f9fafb]">Bearer Token</strong> 与{" "}
+                <strong className="text-[#f9fafb]">OAuth 2.0 / 2.1</strong> 鉴权）。
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   onClick={() => setActiveSubTab("packages")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-2 text-xs font-semibold text-[#4D6BFE] hover:bg-indigo-100"
+                  className="ds-btn-outlined"
                 >
                   <Upload className="h-3.5 w-3.5" />
                   上传 MCP 包
                 </button>
-                <button
-                  onClick={() => openCreateModal()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8]"
-                >
+                <button onClick={() => openCreateModal()} className="ds-btn-primary">
                   <Globe className="h-3.5 w-3.5" />
                   添加 HTTP MCP
                 </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-3.5">
+            <div className="space-y-3">
               {customServers.map((srv) => {
                 const isExpanded = expandedCustomServer === srv.id;
                 const isReady = srv.runtimeState === "ready";
@@ -1437,31 +1430,29 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                 return (
                   <div
                     key={srv.id}
-                    className={`ds-card rounded-2xl p-5 transition ${
-                      !srv.enabled ? "opacity-70" : ""
-                    }`}
+                    className={`ds-card p-5 transition ${!srv.enabled ? "opacity-65" : ""}`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#EEF2FF] text-[#4D6BFE]">
+                          <span className="ds-tag-info flex h-7 w-7 shrink-0 items-center justify-center rounded-lg">
                             {srv.transport === "stdio" ? (
                               <Terminal className="h-4 w-4" />
                             ) : (
                               <Globe className="h-4 w-4" />
                             )}
                           </span>
-                          <h3 className="text-sm font-semibold text-slate-900">{srv.name}</h3>
-                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">
+                          <h3 className="text-[15px] font-semibold text-[#f9fafb]">{srv.name}</h3>
+                          <span className="rounded-md bg-[#232324] px-2 py-0.5 font-mono text-[11px] text-[#cfd3d6]">
                             {srv.slug}__*
                           </span>
                           {srv.packageId && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700">
+                            <span className="ds-tag-info inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 font-mono text-[10px] font-medium">
                               <Package className="h-2.5 w-2.5" />
                               Profile 包托管
                             </span>
                           )}
-                          <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-700">
+                          <span className="ds-tag-neutral rounded-[4px] px-2 py-0.5 font-mono text-[10px] font-medium uppercase">
                             {srv.transport === "stdio"
                               ? "STDIO"
                               : srv.httpProtocol === "sse"
@@ -1471,24 +1462,24 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                           {/* Auth Badge */}
                           {srv.auth.type === "none" && (
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                            <span className="ds-tag-neutral rounded-[4px] px-2 py-0.5 text-[10px]">
                               无需鉴权
                             </span>
                           )}
                           {srv.auth.type === "bearer" && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-[#4D6BFE]">
+                            <span className="ds-tag-info inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[10px] font-medium">
                               <KeyRound className="h-3 w-3" />
                               Bearer {srv.auth.bearerTokenMasked ? `(${srv.auth.bearerTokenMasked})` : ""}
                             </span>
                           )}
                           {srv.auth.type === "oauth" && (
                             <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[10px] font-medium ${
                                 oaStatus === "connected"
-                                  ? "bg-emerald-50 text-emerald-700"
+                                  ? "ds-tag-success"
                                   : oaStatus === "expired"
-                                    ? "bg-amber-50 text-amber-700"
-                                    : "bg-indigo-50 text-[#4D6BFE]"
+                                    ? "ds-tag-warn"
+                                    : "ds-tag-info"
                               }`}
                             >
                               <Lock className="h-3 w-3" />
@@ -1506,21 +1497,21 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                           {/* Runtime State Badge */}
                           <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            className={`inline-flex items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[10px] font-medium ${
                               isReady
-                                ? "bg-emerald-50 text-emerald-700"
+                                ? "ds-tag-success"
                                 : srv.runtimeState === "error"
-                                  ? "bg-rose-50 text-rose-700"
-                                  : "bg-slate-100 text-slate-500"
+                                  ? "ds-tag-error"
+                                  : "ds-tag-neutral"
                             }`}
                           >
                             <span
                               className={`h-1.5 w-1.5 rounded-full ${
                                 isReady
-                                  ? "bg-emerald-500 animate-pulse"
+                                  ? "animate-pulse bg-[#22c55e]"
                                   : srv.runtimeState === "error"
-                                    ? "bg-rose-500"
-                                    : "bg-slate-400"
+                                    ? "bg-[#f25a5a]"
+                                    : "bg-[#81858c]"
                               }`}
                             />
                             {isReady
@@ -1533,16 +1524,16 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           </span>
 
                           {!srv.enabled && (
-                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                            <span className="ds-tag-warn rounded-[4px] px-2 py-0.5 text-[10px] font-medium">
                               已停用
                             </span>
                           )}
                         </div>
 
-                        <p className="mt-1.5 text-xs text-slate-500">{srv.description}</p>
+                        <p className="mt-1.5 text-xs text-[#adb2b8]">{srv.description}</p>
 
-                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-500">
-                          <span className="max-w-md truncate text-slate-700">
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[#81858c]">
+                          <span className="max-w-md truncate text-[#cfd3d6]">
                             {srv.transport === "stdio"
                               ? `$ ${srv.command} ${(srv.args ?? []).join(" ")}`
                               : srv.url}
@@ -1555,7 +1546,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         </div>
 
                         {srv.lastError && (
-                          <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700">
+                          <div className="ds-tag-error mt-2.5 rounded-lg px-3 py-1.5 text-[11px]">
                             最近错误：{srv.lastError}
                           </div>
                         )}
@@ -1568,7 +1559,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             <button
                               onClick={() => void handleOAuthStart(srv)}
                               disabled={busyId !== null}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                              className="ds-btn-primary !h-8 !px-3 !text-xs"
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
                               {srv.auth.oauth?.grantType === "client_credentials"
@@ -1583,7 +1574,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 <button
                                   onClick={() => void handleOAuthRefresh(srv)}
                                   disabled={busyId !== null}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                  className="ds-btn-ghost"
                                 >
                                   <RefreshCw className="h-3.5 w-3.5" />
                                   刷新令牌
@@ -1594,7 +1585,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 onClick={() => void handleOAuthDisconnect(srv)}
                                 disabled={busyId !== null}
                                 title="清除已保存的 OAuth 令牌"
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-500 hover:text-rose-600"
+                                className="ds-btn-ghost !px-2 text-[#adb2b8] hover:!text-[#f25a5a]"
                               >
                                 <Unlink className="h-3.5 w-3.5" />
                               </button>
@@ -1605,7 +1596,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         <button
                           onClick={() => void handleSyncCustomServer(srv)}
                           disabled={busyId !== null}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-2.5 py-1.5 text-xs font-medium text-[#4D6BFE] hover:bg-indigo-100 disabled:opacity-50"
+                          className="ds-btn-ghost text-[#679efe]"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${busyId === `sync:${srv.id}` ? "animate-spin" : ""}`}
@@ -1617,7 +1608,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           <button
                             onClick={() => void handleReapCustomServer(srv)}
                             disabled={busyId !== null}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                            className="ds-btn-ghost"
                           >
                             <PowerOff className="h-3.5 w-3.5" />
                             休眠
@@ -1627,7 +1618,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         <button
                           onClick={() => void handleToggleEnabled(srv)}
                           disabled={busyId !== null}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                          className="ds-btn-ghost"
                         >
                           {srv.enabled ? "停用" : "启用"}
                         </button>
@@ -1635,7 +1626,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         <button
                           onClick={() => openEditModal(srv)}
                           title="编辑配置"
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                          className="ds-btn-ghost !px-2 text-[#cfd3d6]"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
@@ -1644,7 +1635,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           onClick={() => void handleDeleteCustomServer(srv)}
                           disabled={busyId !== null}
                           title="删除服务"
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                          className="ds-btn-ghost !px-2 text-[#cfd3d6] hover:!border-[#f25a5a]/40 hover:!bg-[#f25a5a]/15 hover:!text-[#f25a5a]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1653,7 +1644,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           onClick={() =>
                             setExpandedCustomServer((prev) => (prev === srv.id ? null : srv.id))
                           }
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
+                          className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs text-[#cfd3d6] transition-colors hover:bg-white/[0.08] hover:text-[#f9fafb]"
                         >
                           工具 ({srv.toolCount})
                           {isExpanded ? (
@@ -1667,9 +1658,9 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                     {/* Expanded Discovered Tools + Inline Test Runner */}
                     {isExpanded && (
-                      <div className="mt-4 border-t border-slate-100 pt-4">
+                      <div className="mt-4 border-t border-white/[0.08] pt-4">
                         {srv.tools.length === 0 ? (
-                          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-500">
+                          <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#232324] p-4 text-center text-xs text-[#81858c]">
                             尚未发现工具，请先确认鉴权状态后点击「同步工具」。
                           </div>
                         ) : (
@@ -1677,16 +1668,16 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             {srv.tools.length > 10 && (
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="relative max-w-xs flex-1">
-                                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                                  <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-[#81858c]" />
                                   <input
                                     type="text"
                                     value={customToolSearch}
                                     onChange={(e) => setCustomToolSearch(e.target.value)}
                                     placeholder={`在 ${srv.tools.length} 个工具中搜索…`}
-                                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                                    className="ds-input py-1.5 pl-8 pr-3 text-xs"
                                   />
                                 </div>
-                                <span className="text-[11px] text-slate-400">
+                                <span className="text-[11px] text-[#81858c]">
                                   共 {srv.tools.length} 个工具，默认展示前 40 条匹配项
                                 </span>
                               </div>
@@ -1707,21 +1698,21 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   return (
                                     <div
                                       key={tool.toolId}
-                                      className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 text-xs"
+                                      className="rounded-xl bg-[#232324] p-3 text-xs ring-1 ring-white/[0.06]"
                                     >
                                       <div className="flex flex-wrap items-center justify-between gap-2">
                                         <div className="min-w-0 flex-1">
                                           <div className="flex flex-wrap items-center gap-1.5">
-                                            <span className="font-mono font-semibold text-[#4D6BFE]">
+                                            <span className="font-mono font-semibold text-[#679efe]">
                                               {tool.toolId}
                                             </span>
                                             {tool.requiredParams && tool.requiredParams.length > 0 && (
-                                              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 ring-1 ring-slate-200">
+                                              <span className="rounded bg-[#2c2c2e] px-1.5 py-0.5 font-mono text-[10px] text-[#adb2b8]">
                                                 req: {tool.requiredParams.join(", ")}
                                               </span>
                                             )}
                                           </div>
-                                          <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-600">
+                                          <p className="mt-0.5 line-clamp-2 text-[11px] text-[#adb2b8]">
                                             {tool.description}
                                           </p>
                                         </div>
@@ -1736,7 +1727,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                               setTestOutput(null);
                                             }
                                           }}
-                                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                                          className="ds-btn-ghost !h-7 shrink-0 !px-2.5 !text-[11px]"
                                         >
                                           <Play className="h-3 w-3" />
                                           {isTestingThis ? "收起试调" : "在线试调"}
@@ -1744,25 +1735,25 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                       </div>
 
                                       {isTestingThis && (
-                                        <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                                        <div className="mt-3 space-y-2 border-t border-white/[0.08] pt-3">
                                           <div className="flex flex-col gap-2 sm:flex-row">
                                             <textarea
                                               rows={2}
                                               value={testArgsJson}
                                               onChange={(e) => setTestArgsJson(e.target.value)}
                                               placeholder='输入工具 JSON 参数，例如 {"message": "hello"}'
-                                              className="flex-1 rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                                              className="ds-input flex-1 !bg-[#1b1b1c] p-2 font-mono text-[11px]"
                                             />
                                             <button
                                               onClick={() => void handleRunCustomToolTest(tool.toolId)}
                                               disabled={testingBusy}
-                                              className="self-start rounded-lg bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                                              className="ds-btn-primary !h-9 self-start !px-4 !text-xs"
                                             >
                                               {testingBusy ? "执行中…" : "发送调用"}
                                             </button>
                                           </div>
                                           {testOutput && (
-                                            <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
+                                            <pre className="ds-code-block max-h-48 overflow-auto p-3 text-[11px] text-[#4ed17e]">
                                               {testOutput}
                                             </pre>
                                           )}
@@ -1802,28 +1793,32 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               const f = e.dataTransfer.files?.[0];
               if (f) void handleUploadPackageFile(f);
             }}
-            className={`ds-card rounded-2xl border-2 border-dashed p-8 text-center transition ${
+            className={`rounded-2xl border-2 border-dashed p-8 text-center transition ${
               dragOver
-                ? "border-[#4D6BFE] bg-[#EEF2FF]/60"
-                : "border-slate-300 bg-white hover:border-[#4D6BFE]/60"
+                ? "border-[#679efe] bg-[#34415b]/40"
+                : "border-white/[0.14] bg-[#232324] hover:border-white/[0.28]"
             }`}
           >
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EEF2FF] text-[#4D6BFE]">
+            <div className="ds-tag-info mx-auto flex h-12 w-12 items-center justify-center rounded-2xl">
               <Upload className="h-6 w-6" />
             </div>
-            <h3 className="mt-3 text-base font-semibold text-slate-900">
+            <h3 className="mt-3 text-base font-semibold text-[#f9fafb]">
               上传您的 MCP 服务包到独立 Profile 沙箱
             </h3>
-            <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-slate-500">
-              支持 <code className="rounded bg-slate-100 px-1 font-mono">.zip</code>、
-              <code className="rounded bg-slate-100 px-1 font-mono">.tar.gz / .tgz</code> 压缩包（含 Node.js / Python MCP 项目）或单文件{" "}
-              <code className="rounded bg-slate-100 px-1 font-mono">.js / .mjs / .py</code> 脚本（流式直写磁盘，单包最大 <strong>300 MB</strong>，自动跳过 <code className="font-mono">.git</code>）。
-              建议打包前剔除 <code className="font-mono">node_modules / .venv</code>，上传后支持一键「沙箱安装依赖」。
+            <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-[#adb2b8]">
+              支持 <code className="ds-inline-code">.zip</code>、
+              <code className="ds-inline-code">.tar.gz / .tgz</code> 压缩包（含 Node.js / Python MCP 项目）或单文件{" "}
+              <code className="ds-inline-code">.js / .mjs / .py</code> 脚本（流式直写磁盘，单包最大{" "}
+              <strong className="text-[#f9fafb]">300 MB</strong>，自动跳过{" "}
+              <code className="ds-inline-code">.git</code>）。建议打包前剔除{" "}
+              <code className="ds-inline-code">node_modules / .venv</code>，上传后支持一键「沙箱安装依赖」。
             </p>
-            <div className="mt-4 flex justify-center">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#4D6BFE] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]">
+            <div className="mt-5 flex justify-center">
+              <label className="ds-btn-primary cursor-pointer !px-5">
                 <Upload className="h-4 w-4" />
-                {uploadingPkg ? `正在流式上传并安全解压 ${uploadingLabel}…` : "选择文件上传（或拖拽到此处）"}
+                {uploadingPkg
+                  ? `正在流式上传并安全解压 ${uploadingLabel}…`
+                  : "选择文件上传（或拖拽到此处）"}
                 <input
                   type="file"
                   disabled={uploadingPkg}
@@ -1843,21 +1838,22 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           {mountingPkg && (
             <form
               onSubmit={(e) => void handleConfirmMountPackage(e)}
-              className="ds-card space-y-4 rounded-2xl border-2 border-[#4D6BFE] bg-[#EEF2FF]/25 p-5"
+              className="ds-modal space-y-4 p-6"
             >
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
+                  <h3 className="text-sm font-semibold text-[#f9fafb]">
                     挂载 Profile 包：{mountingPkg.originalFileName}
                   </h3>
-                  <p className="text-[11px] text-slate-500">
-                    包 ID：<span className="font-mono">{mountingPkg.id}</span> · 沙箱根目录自动绑定，无需填写宿主机绝对路径
+                  <p className="mt-0.5 text-[11px] text-[#adb2b8]">
+                    包 ID：<span className="font-mono text-[#cfd3d6]">{mountingPkg.id}</span> ·
+                    沙箱根目录自动绑定，无需填写宿主机绝对路径
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMountingPkg(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                  className="rounded-lg p-1.5 text-[#adb2b8] hover:bg-white/[0.08] hover:text-[#f9fafb]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1865,30 +1861,32 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">服务名称 *</label>
+                  <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">服务名称 *</label>
                   <input
                     type="text"
                     required
                     value={mountForm.name}
                     onChange={(e) => setMountForm({ ...mountForm, name: e.target.value })}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                    className="ds-input px-3 py-2 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">工具前缀 slug</label>
+                  <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                    工具前缀 slug
+                  </label>
                   <input
                     type="text"
                     value={mountForm.slug}
                     onChange={(e) => setMountForm({ ...mountForm, slug: e.target.value })}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                    className="ds-input px-3 py-2 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">归属分类</label>
+                  <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">归属分类</label>
                   <select
                     value={mountForm.domain}
                     onChange={(e) => setMountForm({ ...mountForm, domain: e.target.value })}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                    className="ds-input px-3 py-2 text-xs"
                   >
                     {DOMAIN_OPTIONS.map((d) => (
                       <option key={d.value} value={d.value}>
@@ -1901,18 +1899,20 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">启动命令 command *</label>
+                  <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                    启动命令 command *
+                  </label>
                   <input
                     type="text"
                     required
                     value={mountForm.command}
                     onChange={(e) => setMountForm({ ...mountForm, command: e.target.value })}
                     placeholder="node / python3"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                    className="ds-input px-3 py-2 font-mono text-xs"
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                     入口参数 args（相对包根目录，每行一个）
                   </label>
                   <textarea
@@ -1920,13 +1920,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     value={mountForm.argsText}
                     onChange={(e) => setMountForm({ ...mountForm, argsText: e.target.value })}
                     placeholder="dist/index.js"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                    className="ds-input px-3 py-1.5 font-mono text-xs"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
+                <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                   可选环境变量（每行 KEY=VALUE，敏感键自动 AES-256-GCM 加密）
                 </label>
                 <textarea
@@ -1934,23 +1934,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   value={mountForm.envText}
                   onChange={(e) => setMountForm({ ...mountForm, envText: e.target.value })}
                   placeholder={"API_TOKEN=xxx\nLOG_LEVEL=info"}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                  className="ds-input px-3 py-1.5 font-mono text-xs"
                 />
               </div>
 
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => setMountingPkg(null)}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                  className="ds-btn-outlined"
                 >
                   取消
                 </button>
-                <button
-                  type="submit"
-                  disabled={busyId !== null}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
-                >
+                <button type="submit" disabled={busyId !== null} className="ds-btn-primary">
                   <Play className="h-3.5 w-3.5" />
                   {busyId === `mount:${mountingPkg.id}` ? "挂载并同步工具中…" : "确认挂载并同步工具"}
                 </button>
@@ -1959,18 +1955,18 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           )}
 
           {/* Uploaded Packages List inside Current User's Profile */}
-          <div className="ds-card rounded-2xl p-5">
+          <div className="ds-card p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h3 className="text-[15px] font-semibold text-[#f9fafb]">
                 我的 Profile 已上传 MCP 包（仅当前账号隔离可见）
               </h3>
-              <span className="font-mono text-xs text-slate-400">
+              <span className="font-mono text-xs text-[#81858c]">
                 共 {profile?.packages.length ?? 0} 个包
               </span>
             </div>
 
             {!profile || profile.packages.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-10 text-center text-xs text-slate-400">
+              <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#232324] py-10 text-center text-xs text-[#81858c]">
                 暂无已上传的 MCP 包，请通过上方上传区拖入您的 .zip / .tar.gz / .js / .py MCP 项目。
               </div>
             ) : (
@@ -1978,36 +1974,38 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                 {profile.packages.map((pkg) => (
                   <div
                     key={pkg.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs"
+                    className="rounded-xl bg-[#232324] p-4 text-xs ring-1 ring-white/[0.06]"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Package className="h-4 w-4 text-[#4D6BFE]" />
-                          <span className="font-semibold text-slate-900">{pkg.originalFileName}</span>
-                          <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 ring-1 ring-slate-200">
+                          <Package className="h-4 w-4 text-[#679efe]" />
+                          <span className="font-semibold text-[#f9fafb]">
+                            {pkg.originalFileName}
+                          </span>
+                          <span className="rounded bg-[#2c2c2e] px-1.5 py-0.5 font-mono text-[10px] text-[#adb2b8]">
                             {pkg.id}
                           </span>
-                          <span className="rounded-full bg-[#EEF2FF] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#4D6BFE]">
+                          <span className="ds-tag-info rounded-[4px] px-2 py-0.5 font-mono text-[10px] font-medium uppercase">
                             {pkg.runtime}
                           </span>
                           {pkg.needsDependencyInstall ? (
-                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                            <span className="ds-tag-warn rounded-[4px] px-2 py-0.5 text-[10px] font-medium">
                               需安装依赖
                             </span>
                           ) : (
-                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                            <span className="ds-tag-success rounded-[4px] px-2 py-0.5 text-[10px] font-medium">
                               {pkg.installStatus === "installed" ? "依赖已安装" : "开箱即用"}
                             </span>
                           )}
                           {pkg.mountedServerIds.length > 0 && (
-                            <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700">
+                            <span className="ds-tag-info rounded-[4px] px-2 py-0.5 text-[10px] font-medium">
                               已挂载 {pkg.mountedServerIds.length} 个服务
                             </span>
                           )}
                         </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-500">
-                          <span>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[#81858c]">
+                          <span className="text-[#cfd3d6]">
                             入口：{pkg.suggestedCommand} {pkg.suggestedArgs.join(" ") || "(待配置)"}
                           </span>
                           <span>体积：{(pkg.sizeBytes / 1024).toFixed(1)} KB</span>
@@ -2021,7 +2019,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           <button
                             onClick={() => void handleInstallPackageDeps(pkg)}
                             disabled={busyId !== null}
-                            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                            className="ds-btn-ghost text-[#f7ad31]"
                           >
                             <Wrench className="h-3.5 w-3.5" />
                             {busyId === `install:${pkg.id}` ? "安装中…" : "沙箱安装依赖"}
@@ -2040,7 +2038,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             });
                           }}
                           disabled={busyId !== null}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                          className="ds-btn-primary !h-8 !px-3.5 !text-xs"
                         >
                           <Play className="h-3.5 w-3.5" />
                           挂载到 Profile
@@ -2049,7 +2047,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           onClick={() => void handleDeletePackage(pkg)}
                           disabled={busyId !== null}
                           title="删除包"
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                          className="ds-btn-ghost !px-2 text-[#cfd3d6] hover:!border-[#f25a5a]/40 hover:!bg-[#f25a5a]/15 hover:!text-[#f25a5a]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -2064,19 +2062,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* TAB 2: Built-in Tool Registry (Neutral, De-emphasized OPC)        */}
+      {/* TAB 2: Built-in Tool Registry                                     */}
       {/* ================================================================= */}
       {activeSubTab === "builtin" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative min-w-[240px] flex-1 max-w-md">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <div className="relative min-w-[240px] max-w-md flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-[#81858c]" />
               <input
                 type="text"
                 value={builtinSearch}
                 onChange={(e) => setBuiltinSearch(e.target.value)}
                 placeholder="搜索内置工具套件或 MCP 服务名称…"
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                className="ds-input !rounded-full py-2 pl-10 pr-4 text-xs"
               />
             </div>
 
@@ -2084,7 +2082,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               <button
                 onClick={() => void handleInvalidAjvTest()}
                 disabled={busyId !== null}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                className="ds-btn-outlined !h-8 !px-3.5 !text-xs text-[#f7ad31]"
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
                 测试 Ajv 免费拦截
@@ -2092,7 +2090,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               <button
                 onClick={() => void handleWakeBuiltin("local-echo-mcp")}
                 disabled={busyId !== null}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-3 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                className="ds-btn-primary !h-8 !px-3.5 !text-xs"
               >
                 <Power className="h-3.5 w-3.5" />
                 唤醒本地示例进程
@@ -2100,7 +2098,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               <button
                 onClick={() => void handleReapBuiltin("local-echo-mcp")}
                 disabled={busyId !== null}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="ds-btn-outlined !h-8 !px-3.5 !text-xs"
               >
                 <PowerOff className="h-3.5 w-3.5" />
                 回收休眠
@@ -2109,26 +2107,28 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           </div>
 
           {!packs ? (
-            <div className="ds-card rounded-2xl p-8 text-center text-sm text-slate-400">
+            <div className="ds-card p-8 text-center text-sm text-[#81858c]">
               正在加载内置工具库与进程状态…
             </div>
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
               {filteredPacks.map((pack) => (
-                <div key={pack.id} className="ds-card rounded-2xl p-5">
+                <div key={pack.id} className="ds-card p-5">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <span className="inline-block rounded-full bg-[#EEF2FF] px-2.5 py-0.5 text-[11px] font-medium text-[#4D6BFE]">
+                      <span className="ds-tag-info inline-block rounded-[4px] px-2 py-0.5 text-[11px] font-medium">
                         {pack.track}
                       </span>
-                      <h3 className="mt-1.5 text-base font-semibold text-slate-900">{pack.name}</h3>
-                      <p className="mt-1 text-xs text-slate-500">{pack.description}</p>
+                      <h3 className="mt-1.5 text-[15px] font-semibold text-[#f9fafb]">
+                        {pack.name}
+                      </h3>
+                      <p className="mt-1 text-xs text-[#adb2b8]">{pack.description}</p>
                     </div>
-                    <div className="shrink-0 rounded-xl bg-slate-50 px-3 py-1.5 text-right ring-1 ring-slate-200/70">
-                      <div className="font-mono text-lg font-bold text-[#4D6BFE]">
+                    <div className="shrink-0 rounded-xl bg-[#232324] px-3 py-1.5 text-right">
+                      <div className="font-mono text-lg font-semibold text-[#679efe]">
                         {pack.toolCount}
                       </div>
-                      <div className="text-[10px] text-slate-500">已索引工具</div>
+                      <div className="text-[10px] text-[#81858c]">已索引工具</div>
                     </div>
                   </div>
 
@@ -2141,10 +2141,8 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       return (
                         <div
                           key={srv.id}
-                          className={`rounded-xl border transition ${
-                            isReal
-                              ? "border-[#C7D2FE] bg-[#EEF2FF]/45"
-                              : "border-slate-200/80 bg-slate-50/60"
+                          className={`rounded-xl bg-[#232324] transition ${
+                            isReal ? "ring-1 ring-[#679efe]/35" : "ring-1 ring-white/[0.06]"
                           }`}
                         >
                           <button
@@ -2153,22 +2151,22 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           >
                             <div className="flex min-w-0 items-center gap-2.5">
                               {isReal ? (
-                                <Cpu className="h-4 w-4 shrink-0 text-[#4D6BFE]" />
+                                <Cpu className="h-4 w-4 shrink-0 text-[#679efe]" />
                               ) : (
-                                <Server className="h-4 w-4 shrink-0 text-slate-400" />
+                                <Server className="h-4 w-4 shrink-0 text-[#81858c]" />
                               )}
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <span className="truncate text-xs font-semibold text-slate-900">
+                                  <span className="truncate text-xs font-semibold text-[#f9fafb]">
                                     {srv.name}
                                   </span>
                                   {isReal && (
-                                    <span className="rounded bg-[#4D6BFE] px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+                                    <span className="ds-tag-info rounded px-1.5 py-0.5 font-mono text-[10px] font-medium">
                                       REAL STDIO
                                     </span>
                                   )}
                                 </div>
-                                <div className="truncate font-mono text-[11px] text-slate-500">
+                                <div className="truncate font-mono text-[11px] text-[#81858c]">
                                   {srv.id} · {srv.toolCount} tools · 调用 {srv.callCount} 次
                                   {srv.pid ? ` · PID ${srv.pid}` : ""}
                                   {srv.wakeLatencyMs !== null ? ` · 唤醒 ${srv.wakeLatencyMs}ms` : ""}
@@ -2178,15 +2176,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                             <div className="flex shrink-0 items-center gap-2">
                               <span
-                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                                  isReady
-                                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
-                                    : "bg-slate-200/70 text-slate-600"
+                                className={`inline-flex items-center gap-1.5 rounded-[10px] px-2 py-0.5 text-[11px] font-medium ${
+                                  isReady ? "ds-tag-success" : "ds-tag-neutral"
                                 }`}
                               >
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
-                                    isReady ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
+                                    isReady ? "animate-pulse bg-[#22c55e]" : "bg-[#81858c]"
                                   }`}
                                 />
                                 {isReady
@@ -2196,31 +2192,31 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   : "DORMANT (0MB)"}
                               </span>
                               {isExpanded ? (
-                                <ChevronUp className="h-4 w-4 text-slate-400" />
+                                <ChevronUp className="h-4 w-4 text-[#81858c]" />
                               ) : (
-                                <ChevronDown className="h-4 w-4 text-slate-400" />
+                                <ChevronDown className="h-4 w-4 text-[#81858c]" />
                               )}
                             </div>
                           </button>
 
                           {isExpanded && (
-                            <div className="border-t border-slate-200/80 px-3.5 py-2.5">
+                            <div className="border-t border-white/[0.08] px-3.5 py-2.5">
                               <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
                                 {(builtinServerTools[srv.id] ?? []).map((t) => (
                                   <div
                                     key={t.toolId}
-                                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px]"
+                                    className="rounded-lg bg-[#1b1b1c] px-3 py-2 text-[11px]"
                                   >
                                     <div className="flex items-center justify-between gap-2">
-                                      <span className="font-mono font-semibold text-[#4D6BFE]">
+                                      <span className="font-mono font-semibold text-[#679efe]">
                                         {t.toolId}
                                       </span>
-                                      <span className="shrink-0 font-mono text-[10px] font-medium text-emerald-600">
+                                      <span className="shrink-0 font-mono text-[10px] font-medium text-[#4ed17e]">
                                         {t.rawSchemaTokens} → {t.distilledTokens} tok
                                       </span>
                                     </div>
-                                    <div className="mt-0.5 text-slate-600">{t.summaryZh}</div>
-                                    <div className="mt-1 truncate font-mono text-[10px] text-slate-400">
+                                    <div className="mt-0.5 text-[#cfd3d6]">{t.summaryZh}</div>
+                                    <div className="mt-1 truncate font-mono text-[10px] text-[#81858c]">
                                       {t.tsSignature}
                                     </div>
                                   </div>
@@ -2240,22 +2236,22 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* ADD / EDIT CUSTOM MCP SERVER MODAL (stdio & http, Bearer & OAuth) */}
+      {/* ADD / EDIT CUSTOM MCP SERVER MODAL (HTTP-only create; dark modal) */}
       {/* ================================================================= */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
-          <div className="ds-card relative flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl shadow-2xl">
+        <div className="fixed inset-0 z-[60] !mt-0 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]">
+          <div className="ds-modal relative flex max-h-[90vh] w-full max-w-2xl flex-col">
             {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
+                <h2 className="text-[16px] font-semibold text-[#f9fafb]">
                   {editingServer
                     ? editingServer.transport === "stdio"
                       ? `编辑 Profile 托管服务：${editingServer.name}`
                       : `编辑 HTTP MCP 服务：${editingServer.name}`
                     : "添加 HTTP MCP 服务"}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p className="mt-0.5 text-xs text-[#adb2b8]">
                   {editingServer?.transport === "stdio"
                     ? "调整该 Profile 沙箱包的启动命令、入口参数、环境变量或闲置回收配置"
                     : "仅对当前登录账户可见，支持远程 Streamable HTTP / Legacy SSE 端点及 Bearer / OAuth 2.1 鉴权"}
@@ -2263,7 +2259,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               </div>
               <button
                 onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1.5 text-[#adb2b8] hover:bg-white/[0.08] hover:text-[#f9fafb]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -2273,14 +2269,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             <div className="flex-1 overflow-y-auto px-6 py-4">
               {!editingServer && (
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
+                  <div className="ds-segmented">
                     <button
                       type="button"
                       onClick={() => setModalTab("form")}
-                      className={`rounded-lg px-3 py-1.5 transition ${
-                        modalTab === "form"
-                          ? "bg-white text-[#4D6BFE] shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
+                      className={`ds-segmented-btn ${
+                        modalTab === "form" ? "ds-segmented-btn--active" : ""
                       }`}
                     >
                       表单配置
@@ -2288,10 +2282,8 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setModalTab("json")}
-                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
-                        modalTab === "json"
-                          ? "bg-white text-[#4D6BFE] shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
+                      className={`ds-segmented-btn ${
+                        modalTab === "json" ? "ds-segmented-btn--active" : ""
                       }`}
                     >
                       <Code2 className="h-3.5 w-3.5" />
@@ -2312,7 +2304,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             authType: "bearer"
                           })
                         }
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                        className="ds-btn-ghost !h-7 !px-2.5 !text-[11px]"
                       >
                         HTTP + Bearer 模板
                       </button>
@@ -2328,7 +2320,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             oauthGrantType: "authorization_code"
                           })
                         }
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                        className="ds-btn-ghost !h-7 !px-2.5 !text-[11px]"
                       >
                         HTTP + OAuth 模板
                       </button>
@@ -2339,48 +2331,50 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
               {modalTab === "json" ? (
                 <div className="space-y-3">
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs text-[#adb2b8]">
                     粘贴来自 Cursor / Claude Desktop / Cherry Studio 的标准{" "}
-                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">mcpServers</code> JSON，自动识别远程{" "}
-                    <code className="font-mono">HTTP / SSE</code> 端点与{" "}
-                    <code className="font-mono">Authorization: Bearer</code> 请求头：
+                    <code className="ds-inline-code">mcpServers</code> JSON，自动识别远程{" "}
+                    <code className="ds-inline-code">HTTP / SSE</code> 端点与{" "}
+                    <code className="ds-inline-code">Authorization: Bearer</code> 请求头：
                   </p>
                   <textarea
                     rows={10}
                     value={jsonImportText}
                     onChange={(e) => setJsonImportText(e.target.value)}
                     placeholder={`{\n  "mcpServers": {\n    "my-github": {\n      "url": "https://api.githubcopilot.com/mcp/",\n      "headers": {\n        "Authorization": "Bearer ghp_xxxxx"\n      }\n    }\n  }\n}`}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-[#4D6BFE] focus:bg-white focus:outline-none"
+                    className="ds-input !bg-[#1b1b1c] p-3 font-mono text-xs"
                   />
                   {formError && (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                      {formError}
-                    </div>
+                    <div className="ds-tag-error rounded-xl px-3 py-2 text-xs">{formError}</div>
                   )}
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setModalTab("form")}
-                      className="rounded-xl border border-slate-200 px-4 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                      className="ds-btn-outlined"
                     >
                       返回表单
                     </button>
                     <button
                       type="button"
                       onClick={handleParseJsonImport}
-                      className="rounded-xl bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8]"
+                      className="ds-btn-primary"
                     >
                       解析并填入表单
                     </button>
                   </div>
                 </div>
               ) : (
-                <form id="custom-mcp-form" onSubmit={(e) => void handleSaveServer(e)} className="space-y-5">
+                <form
+                  id="custom-mcp-form"
+                  onSubmit={(e) => void handleSaveServer(e)}
+                  className="space-y-5"
+                >
                   {/* Basic Info */}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">
-                        服务名称 <span className="text-rose-500">*</span>
+                      <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                        服务名称 <span className="text-[#f25a5a]">*</span>
                       </label>
                       <input
                         type="text"
@@ -2389,11 +2383,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         value={form.name}
                         onChange={(e) => setForm({ ...form, name: e.target.value })}
                         placeholder="例如：我的 GitHub MCP"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-[#4D6BFE] focus:outline-none"
+                        className="ds-input px-3 py-2 text-sm"
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                      <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                         工具前缀 slug（留空自动生成）
                       </label>
                       <input
@@ -2402,18 +2396,20 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         value={form.slug}
                         onChange={(e) => setForm({ ...form, slug: e.target.value })}
                         placeholder="例如：my_github（工具将命名为 my_github__xxx）"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#4D6BFE] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                        className="ds-input px-3 py-2 font-mono text-xs"
                       />
                     </div>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">归属分类</label>
+                      <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                        归属分类
+                      </label>
                       <select
                         value={form.domain}
                         onChange={(e) => setForm({ ...form, domain: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                        className="ds-input px-3 py-2 text-xs"
                       >
                         {DOMAIN_OPTIONS.map((d) => (
                           <option key={d.value} value={d.value}>
@@ -2423,33 +2419,39 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">简介（辅助语义路由）</label>
+                      <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                        简介（辅助语义路由）
+                      </label>
                       <input
                         type="text"
                         value={form.description}
                         onChange={(e) => setForm({ ...form, description: e.target.value })}
                         placeholder="简述该 MCP 提供的核心能力"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-[#4D6BFE] focus:outline-none"
+                        className="ds-input px-3 py-2 text-xs"
                       />
                     </div>
                   </div>
 
-                  {/* Transport Specific Fields (Creation is HTTP-only; stdio fields only appear when editing an existing Profile package service) */}
+                  {/* Transport Specific Fields */}
                   {editingServer && form.transport === "stdio" ? (
-                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                    <div className="space-y-3 rounded-2xl bg-[#232324] p-4 ring-1 ring-white/[0.06]">
                       {editingServer.packageId && (
-                        <div className="flex items-center gap-2 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] text-violet-800">
+                        <div className="ds-tag-info flex items-center gap-2 rounded-lg px-3 py-2 text-[11px]">
                           <Package className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            已绑定 Profile 沙箱包 <code className="font-mono font-semibold">{editingServer.packageId}</code>（工作目录已自动锁定至该包沙箱根目录）
+                            已绑定 Profile 沙箱包{" "}
+                            <code className="font-mono font-semibold">
+                              {editingServer.packageId}
+                            </code>
+                            （工作目录已自动锁定至该包沙箱根目录）
                           </span>
                         </div>
                       )}
 
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="sm:col-span-1">
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
-                            启动命令 command <span className="text-rose-500">*</span>
+                          <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                            启动命令 command <span className="text-[#f25a5a]">*</span>
                           </label>
                           <input
                             type="text"
@@ -2457,11 +2459,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             value={form.command}
                             onChange={(e) => setForm({ ...form, command: e.target.value })}
                             placeholder="node / python3"
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 font-mono text-xs"
                           />
                         </div>
                         <div className="sm:col-span-2">
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                          <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                             入口参数 args（每行一个参数）
                           </label>
                           <textarea
@@ -2469,15 +2471,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             value={form.argsText}
                             onChange={(e) => setForm({ ...form, argsText: e.target.value })}
                             placeholder={"dist/index.js"}
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                           />
                         </div>
                       </div>
 
-                      <div className={`grid gap-3 ${editingServer.packageId ? "sm:grid-cols-1" : "sm:grid-cols-2"}`}>
+                      <div
+                        className={`grid gap-3 ${
+                          editingServer.packageId ? "sm:grid-cols-1" : "sm:grid-cols-2"
+                        }`}
+                      >
                         {!editingServer.packageId && (
                           <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                            <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                               工作目录 cwd（可选）
                             </label>
                             <input
@@ -2485,12 +2491,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               value={form.cwd}
                               onChange={(e) => setForm({ ...form, cwd: e.target.value })}
                               placeholder="默认使用沙箱工作目录"
-                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                              className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                             />
                           </div>
                         )}
                         <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
+                          <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                             闲置休眠回收 TTL（秒）
                           </label>
                           <input
@@ -2499,7 +2505,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             max={1800}
                             value={form.idleTtlSec}
                             onChange={(e) => setForm({ ...form, idleTtlSec: e.target.value })}
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                           />
                         </div>
                       </div>
@@ -2507,15 +2513,18 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       {/* Env KV Editor */}
                       <div>
                         <div className="mb-1.5 flex items-center justify-between">
-                          <span className="text-xs font-medium text-slate-700">
+                          <span className="text-xs font-medium text-[#cfd3d6]">
                             环境变量 env（敏感键自动加密保存）
                           </span>
                           <button
                             type="button"
                             onClick={() =>
-                              setForm({ ...form, envRows: [...form.envRows, { key: "", value: "" }] })
+                              setForm({
+                                ...form,
+                                envRows: [...form.envRows, { key: "", value: "" }]
+                              })
                             }
-                            className="text-xs font-medium text-[#4D6BFE] hover:underline"
+                            className="text-xs font-medium text-[#679efe] hover:underline"
                           >
                             + 添加环境变量
                           </button>
@@ -2532,7 +2541,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, envRows: next });
                                 }}
                                 placeholder="ENV_KEY"
-                                className="w-2/5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                className="ds-input w-2/5 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                               />
                               <input
                                 type="text"
@@ -2543,7 +2552,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, envRows: next });
                                 }}
                                 placeholder="值"
-                                className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                className="ds-input flex-1 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                               />
                               <button
                                 type="button"
@@ -2553,7 +2562,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     envRows: form.envRows.filter((_, i) => i !== idx)
                                   })
                                 }
-                                className="rounded-lg px-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                className="rounded-lg px-2 text-[#81858c] hover:bg-[#f25a5a]/15 hover:text-[#f25a5a]"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -2563,11 +2572,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                    <div className="space-y-3 rounded-2xl bg-[#232324] p-4 ring-1 ring-white/[0.06]">
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="sm:col-span-2">
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
-                            MCP 端点 URL <span className="text-rose-500">*</span>
+                          <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                            MCP 端点 URL <span className="text-[#f25a5a]">*</span>
                           </label>
                           <input
                             type="url"
@@ -2575,17 +2584,22 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             value={form.url}
                             onChange={(e) => setForm({ ...form, url: e.target.value })}
                             placeholder="https://mcp.example.com/mcp"
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 font-mono text-xs"
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-700">HTTP 协议</label>
+                          <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                            HTTP 协议
+                          </label>
                           <select
                             value={form.httpProtocol}
                             onChange={(e) =>
-                              setForm({ ...form, httpProtocol: e.target.value as CustomHttpProtocol })
+                              setForm({
+                                ...form,
+                                httpProtocol: e.target.value as CustomHttpProtocol
+                              })
                             }
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 text-xs"
                           >
                             <option value="streamable-http">Streamable HTTP (推荐)</option>
                             <option value="sse">Legacy SSE</option>
@@ -2596,7 +2610,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       {/* Custom Headers Editor */}
                       <div>
                         <div className="mb-1.5 flex items-center justify-between">
-                          <span className="text-xs font-medium text-slate-700">
+                          <span className="text-xs font-medium text-[#cfd3d6]">
                             额外请求头 Headers（可选，Bearer/OAuth 头由下方鉴权区自动注入）
                           </span>
                           <button
@@ -2607,7 +2621,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 headerRows: [...form.headerRows, { key: "", value: "" }]
                               })
                             }
-                            className="text-xs font-medium text-[#4D6BFE] hover:underline"
+                            className="text-xs font-medium text-[#679efe] hover:underline"
                           >
                             + 添加 Header
                           </button>
@@ -2624,7 +2638,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, headerRows: next });
                                 }}
                                 placeholder="X-Custom-Header"
-                                className="w-2/5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                className="ds-input w-2/5 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                               />
                               <input
                                 type="text"
@@ -2635,7 +2649,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, headerRows: next });
                                 }}
                                 placeholder="值"
-                                className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                className="ds-input flex-1 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                               />
                               <button
                                 type="button"
@@ -2645,7 +2659,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     headerRows: form.headerRows.filter((_, i) => i !== idx)
                                   })
                                 }
-                                className="rounded-lg px-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                className="rounded-lg px-2 text-[#81858c] hover:bg-[#f25a5a]/15 hover:text-[#f25a5a]"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -2658,7 +2672,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                   {/* Authentication Mode Section */}
                   <div className="space-y-3">
-                    <label className="block text-xs font-medium text-slate-700">
+                    <label className="block text-xs font-medium text-[#cfd3d6]">
                       下游服务鉴权方式（支持 Bearer Token 与 OAuth 2.0 / 2.1）
                     </label>
                     <div className="grid grid-cols-3 gap-2">
@@ -2673,10 +2687,10 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => setForm({ ...form, authType: opt.id })}
-                          className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                          className={`rounded-xl px-3 py-2 text-xs font-medium transition ${
                             form.authType === opt.id
-                              ? "border-[#4D6BFE] bg-[#EEF2FF] text-[#4D6BFE]"
-                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              ? "bg-[#f9fafb] text-[#0f1115]"
+                              : "border border-white/[0.12] bg-[#232324] text-[#cfd3d6] hover:bg-[#353638]"
                           }`}
                         >
                           {opt.label}
@@ -2686,10 +2700,10 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                     {/* Bearer Auth Fields */}
                     {form.authType === "bearer" && (
-                      <div className="space-y-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/40 p-4">
+                      <div className="space-y-3 rounded-2xl bg-[#232324] p-4 ring-1 ring-[#679efe]/30">
                         <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
-                            Bearer Token {!editingServer && <span className="text-rose-500">*</span>}
+                          <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
+                            Bearer Token {!editingServer && <span className="text-[#f25a5a]">*</span>}
                           </label>
                           <input
                             type="password"
@@ -2701,43 +2715,53 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 ? `已加密保存 (${editingServer.auth.bearerTokenMasked ?? "••••"})，留空则保持不变`
                                 : "输入下游 MCP 的 Bearer Token / API Key"
                             }
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 font-mono text-xs"
                           />
                         </div>
                         <div
                           className={`grid gap-2.5 ${
-                            editingServer && form.transport === "stdio" ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                            editingServer && form.transport === "stdio"
+                              ? "sm:grid-cols-3"
+                              : "sm:grid-cols-2"
                           }`}
                         >
                           <div>
-                            <label className="mb-1 block text-[11px] text-slate-600">HTTP Header 名称</label>
+                            <label className="mb-1 block text-[11px] text-[#adb2b8]">
+                              HTTP Header 名称
+                            </label>
                             <input
                               type="text"
                               value={form.bearerHeaderName}
-                              onChange={(e) => setForm({ ...form, bearerHeaderName: e.target.value })}
-                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              onChange={(e) =>
+                                setForm({ ...form, bearerHeaderName: e.target.value })
+                              }
+                              className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] text-slate-600">Token 前缀</label>
+                            <label className="mb-1 block text-[11px] text-[#adb2b8]">
+                              Token 前缀
+                            </label>
                             <input
                               type="text"
                               value={form.bearerPrefix}
                               onChange={(e) => setForm({ ...form, bearerPrefix: e.target.value })}
                               placeholder="Bearer"
-                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                             />
                           </div>
                           {editingServer && form.transport === "stdio" && (
                             <div>
-                              <label className="mb-1 block text-[11px] text-slate-600">
+                              <label className="mb-1 block text-[11px] text-[#adb2b8]">
                                 注入环境变量名
                               </label>
                               <input
                                 type="text"
                                 value={form.bearerEnvVar}
-                                onChange={(e) => setForm({ ...form, bearerEnvVar: e.target.value })}
-                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                onChange={(e) =>
+                                  setForm({ ...form, bearerEnvVar: e.target.value })
+                                }
+                                className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                               />
                             </div>
                           )}
@@ -2745,29 +2769,31 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       </div>
                     )}
 
-                    {/* OAuth 2.0 / 2.1 Fields (Zero-Config Auto-Discovery + RFC 7591 DCR by default) */}
+                    {/* OAuth 2.0 / 2.1 Fields */}
                     {form.authType === "oauth" && (
-                      <div className="space-y-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/45 p-4">
-                        <div className="flex items-start gap-2.5 text-xs text-slate-700">
-                          <ExternalLink className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
+                      <div className="space-y-3 rounded-2xl bg-[#232324] p-4 ring-1 ring-[#679efe]/30">
+                        <div className="flex items-start gap-2.5 text-xs text-[#cfd3d6]">
+                          <ExternalLink className="mt-0.5 h-4 w-4 shrink-0 text-[#679efe]" />
                           <div className="leading-relaxed">
-                            <div className="font-semibold text-slate-900">
+                            <div className="font-semibold text-[#f9fafb]">
                               一键 OAuth 2.1 认证（输入上方链接即可直接拉起认证页面）
                             </div>
-                            <p className="mt-0.5 text-[11px] text-slate-600">
+                            <p className="mt-0.5 text-[11px] text-[#adb2b8]">
                               无需手动填写 Client ID 或认证地址。点击下方{" "}
-                              <strong className="text-[#4D6BFE]">「保存并拉起 OAuth 认证」</strong>{" "}
-                              后，网关会自动探测服务端的 <code className="rounded bg-white px-1 font-mono">.well-known</code>{" "}
-                              配置、完成动态注册（RFC 7591 DCR）并<strong>立即弹出登录授权窗口</strong>，授权成功后自动同步工具。
+                              <strong className="text-[#679efe]">「保存并拉起 OAuth 认证」</strong>{" "}
+                              后，网关会自动探测服务端的 <code className="ds-inline-code">.well-known</code>{" "}
+                              配置、完成动态注册（RFC 7591 DCR）并
+                              <strong className="text-[#f9fafb]">立即弹出登录授权窗口</strong>
+                              ，授权成功后自动同步工具。
                             </p>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#C7D2FE]/70 pt-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5">
                           <button
                             type="button"
                             onClick={() => setShowOAuthAdvanced((v) => !v)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[#4D6BFE] hover:underline"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#679efe] hover:underline"
                           >
                             {showOAuthAdvanced ? (
                               <ChevronUp className="h-3.5 w-3.5" />
@@ -2784,7 +2810,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               type="button"
                               onClick={() => void handleDiscoverOAuth()}
                               disabled={discovering}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#C7D2FE] bg-white px-2.5 py-1 text-[11px] font-medium text-[#4D6BFE] hover:bg-[#EEF2FF] disabled:opacity-50"
+                              className="ds-btn-ghost !h-7 !px-2.5 !text-[11px] text-[#679efe]"
                             >
                               <Sparkles className="h-3 w-3" />
                               {discovering ? "探测中…" : "探测 .well-known"}
@@ -2794,25 +2820,29 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                         {showOAuthAdvanced && (
                           <div className="space-y-3 pt-1">
-                            <div className="inline-flex rounded-lg bg-white p-0.5 text-xs ring-1 ring-slate-200">
+                            <div className="ds-segmented">
                               <button
                                 type="button"
-                                onClick={() => setForm({ ...form, oauthGrantType: "authorization_code" })}
-                                className={`rounded-md px-2.5 py-1 font-medium ${
+                                onClick={() =>
+                                  setForm({ ...form, oauthGrantType: "authorization_code" })
+                                }
+                                className={`ds-segmented-btn ${
                                   form.oauthGrantType === "authorization_code"
-                                    ? "bg-[#4D6BFE] text-white"
-                                    : "text-slate-600"
+                                    ? "ds-segmented-btn--active"
+                                    : ""
                                 }`}
                               >
                                 Authorization Code + PKCE (默认)
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setForm({ ...form, oauthGrantType: "client_credentials" })}
-                                className={`rounded-md px-2.5 py-1 font-medium ${
+                                onClick={() =>
+                                  setForm({ ...form, oauthGrantType: "client_credentials" })
+                                }
+                                className={`ds-segmented-btn ${
                                   form.oauthGrantType === "client_credentials"
-                                    ? "bg-[#4D6BFE] text-white"
-                                    : "text-slate-600"
+                                    ? "ds-segmented-btn--active"
+                                    : ""
                                 }`}
                               >
                                 Client Credentials (M2M)
@@ -2821,7 +2851,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                             {form.oauthGrantType === "authorization_code" && (
                               <div>
-                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                                   Authorization URL（留空则自动发现）
                                 </label>
                                 <input
@@ -2831,16 +2861,16 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     setForm({ ...form, oauthAuthorizationUrl: e.target.value })
                                   }
                                   placeholder="留空自动从 MCP 端点探测"
-                                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                                 />
                               </div>
                             )}
 
                             <div>
-                              <label className="mb-1 block text-xs font-medium text-slate-700">
+                              <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                                 Token URL{" "}
                                 {form.oauthGrantType === "client_credentials" ? (
-                                  <span className="text-rose-500">*</span>
+                                  <span className="text-[#f25a5a]">*</span>
                                 ) : (
                                   "（留空则自动发现）"
                                 )}
@@ -2849,22 +2879,24 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 type="url"
                                 required={form.oauthGrantType === "client_credentials"}
                                 value={form.oauthTokenUrl}
-                                onChange={(e) => setForm({ ...form, oauthTokenUrl: e.target.value })}
+                                onChange={(e) =>
+                                  setForm({ ...form, oauthTokenUrl: e.target.value })
+                                }
                                 placeholder={
                                   form.oauthGrantType === "client_credentials"
                                     ? "https://auth.example.com/oauth/token"
                                     : "留空自动从 MCP 端点探测"
                                 }
-                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                               />
                             </div>
 
                             <div className="grid gap-2.5 sm:grid-cols-2">
                               <div>
-                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                                   Client ID{" "}
                                   {form.oauthGrantType === "client_credentials" ? (
-                                    <span className="text-rose-500">*</span>
+                                    <span className="text-[#f25a5a]">*</span>
                                   ) : (
                                     "（留空则自动 DCR 注册）"
                                   )}
@@ -2873,17 +2905,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   type="text"
                                   required={form.oauthGrantType === "client_credentials"}
                                   value={form.oauthClientId}
-                                  onChange={(e) => setForm({ ...form, oauthClientId: e.target.value })}
+                                  onChange={(e) =>
+                                    setForm({ ...form, oauthClientId: e.target.value })
+                                  }
                                   placeholder="留空自动动态注册，或手填预申请的 Client ID"
-                                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                                 />
                               </div>
                               <div>
-                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                <label className="mb-1 block text-xs font-medium text-[#cfd3d6]">
                                   Client Secret{" "}
                                   {form.oauthGrantType === "client_credentials" &&
                                     !editingServer?.auth.oauth?.hasClientSecret && (
-                                      <span className="text-rose-500">*</span>
+                                      <span className="text-[#f25a5a]">*</span>
                                     )}
                                 </label>
                                 <input
@@ -2893,20 +2927,22 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     !editingServer?.auth.oauth?.hasClientSecret
                                   }
                                   value={form.oauthClientSecret}
-                                  onChange={(e) => setForm({ ...form, oauthClientSecret: e.target.value })}
+                                  onChange={(e) =>
+                                    setForm({ ...form, oauthClientSecret: e.target.value })
+                                  }
                                   placeholder={
                                     editingServer?.auth.oauth?.hasClientSecret
                                       ? "已加密保存，留空保持不变"
                                       : "PKCE 公共客户端可留空"
                                   }
-                                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
                                 />
                               </div>
                             </div>
 
                             <div className="grid gap-2.5 sm:grid-cols-2">
                               <div>
-                                <label className="mb-1 block text-[11px] text-slate-600">
+                                <label className="mb-1 block text-[11px] text-[#adb2b8]">
                                   Scope（可选，留空自动选用）
                                 </label>
                                 <input
@@ -2914,36 +2950,42 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   value={form.oauthScope}
                                   onChange={(e) => setForm({ ...form, oauthScope: e.target.value })}
                                   placeholder="mcp:tools read write"
-                                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                  className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                                 />
                               </div>
                               <div>
-                                <label className="mb-1 block text-[11px] text-slate-600">
-                                  {form.transport === "stdio" ? "stdio 注入环境变量名" : "Audience（可选）"}
+                                <label className="mb-1 block text-[11px] text-[#adb2b8]">
+                                  {form.transport === "stdio"
+                                    ? "stdio 注入环境变量名"
+                                    : "Audience（可选）"}
                                 </label>
                                 {form.transport === "stdio" ? (
                                   <input
                                     type="text"
                                     value={form.oauthEnvVar}
-                                    onChange={(e) => setForm({ ...form, oauthEnvVar: e.target.value })}
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                    onChange={(e) =>
+                                      setForm({ ...form, oauthEnvVar: e.target.value })
+                                    }
+                                    className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                                   />
                                 ) : (
                                   <input
                                     type="text"
                                     value={form.oauthAudience}
-                                    onChange={(e) => setForm({ ...form, oauthAudience: e.target.value })}
+                                    onChange={(e) =>
+                                      setForm({ ...form, oauthAudience: e.target.value })
+                                    }
                                     placeholder="可选目标资源标识"
-                                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                                    className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
                                   />
                                 )}
                               </div>
                             </div>
 
                             {form.oauthGrantType === "authorization_code" && (
-                              <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+                              <div className="ds-code-block px-3 py-2 text-[11px] text-[#adb2b8]">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="font-medium text-slate-700">
+                                  <span className="font-medium text-[#cfd3d6]">
                                     回调地址 Redirect URI（手动注册 OAuth App 时需填入白名单）：
                                   </span>
                                   <button
@@ -2953,7 +2995,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                       setCopiedCallback(true);
                                       setTimeout(() => setCopiedCallback(false), 1600);
                                     }}
-                                    className="inline-flex items-center gap-1 font-medium text-[#4D6BFE] hover:underline"
+                                    className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
                                   >
                                     {copiedCallback ? (
                                       <Check className="h-3 w-3" />
@@ -2963,7 +3005,9 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     {copiedCallback ? "已复制" : "复制"}
                                   </button>
                                 </div>
-                                <div className="mt-1 break-all font-mono text-[#4D6BFE]">{callbackUrl}</div>
+                                <div className="mt-1 break-all font-mono text-[#679efe]">
+                                  {callbackUrl}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -2974,21 +3018,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                   {!editingServer &&
                     (form.authType !== "oauth" || form.oauthGrantType === "client_credentials") && (
-                      <label className="flex items-center gap-2 text-xs text-slate-700">
+                      <label className="flex items-center gap-2 text-xs text-[#cfd3d6]">
                         <input
                           type="checkbox"
                           checked={form.autoSync}
                           onChange={(e) => setForm({ ...form, autoSync: e.target.checked })}
-                          className="rounded border-slate-300 accent-[#4D6BFE]"
+                          className="accent-[#3b82f6]"
                         />
                         保存后立即握手连接并同步工具列表到我的私有语义索引
                       </label>
                     )}
 
                   {formError && (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-                      {formError}
-                    </div>
+                    <div className="ds-tag-error rounded-xl px-3.5 py-2.5 text-xs">{formError}</div>
                   )}
                 </form>
               )}
@@ -2996,11 +3038,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
             {/* Modal Footer */}
             {modalTab === "form" && (
-              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-white/[0.08] px-6 py-4">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  className="ds-btn-outlined"
                 >
                   取消
                 </button>
@@ -3011,7 +3053,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       type="button"
                       disabled={saving}
                       onClick={(ev) => void handleSaveServer(ev, true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-5 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                      className="ds-btn-primary"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       {saving ? "连接中…" : "保存并拉起 OAuth 认证"}
@@ -3021,13 +3063,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   type="submit"
                   form="custom-mcp-form"
                   disabled={saving}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold disabled:opacity-50 ${
+                  className={
                     editingServer &&
                     form.authType === "oauth" &&
                     form.oauthGrantType === "authorization_code"
-                      ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                      : "bg-[#4D6BFE] text-white hover:bg-[#3B57E8]"
-                  }`}
+                      ? "ds-btn-outlined"
+                      : "ds-btn-primary"
+                  }
                 >
                   {!editingServer &&
                     form.authType === "oauth" &&

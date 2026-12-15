@@ -130,7 +130,6 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
   const [result, setResult] = useState<PlaygroundChatResponse | null>(null);
   const [page2Preview, setPage2Preview] = useState<string | null>(null);
 
-  // Inline manual test call for any matched candidate (especially personal custom MCP tools)
   const [manualToolId, setManualToolId] = useState<string | null>(null);
   const [manualArgsJson, setManualArgsJson] = useState("{}");
   const [manualBusy, setManualBusy] = useState(false);
@@ -208,7 +207,9 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
     setManualBusy(true);
     setManualOutput(null);
     try {
-      const parsed = manualArgsJson.trim() ? (JSON.parse(manualArgsJson) as Record<string, unknown>) : {};
+      const parsed = manualArgsJson.trim()
+        ? (JSON.parse(manualArgsJson) as Record<string, unknown>)
+        : {};
       const res = await apiFetch<{
         isError?: boolean;
         text: string;
@@ -270,23 +271,23 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
   };
 
   const fullTokens =
-    result?.tokenAccounting.scopeCatalogTokens ??
-    overview?.tokens.fullCatalogTokens ??
-    40922;
-  const metaTokens = overview?.tokens.metaToolsTokens ?? 257;
+    result?.tokenAccounting.scopeCatalogTokens ?? overview?.tokens.fullCatalogTokens ?? 40922;
+  const metaTokens = overview?.tokens.metaToolsTokens ?? 256;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">在线实测台</h1>
-          <p className="mt-1 text-xs text-slate-500">
-            同时覆盖<strong>内置演示工具</strong>与您<strong>个人 Profile 挂载的私有 MCP 服务</strong>，实时查看中英双语语义置信度、蒸馏签名与双向 Token 压缩
+          <h1 className="mb-2 text-[24px] font-semibold leading-[32px] tracking-tight text-[#f9fafb]">
+            在线实测台
+          </h1>
+          <p className="text-[14px] leading-[22px] text-[#adb2b8]">
+            同时覆盖内置演示工具与个人 Profile 挂载的私有 MCP 服务，实时检验中英双语语义路由、蒸馏签名与双向压缩。
           </p>
         </div>
 
-        {/* Scope Switcher */}
-        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium">
+        {/* DeepSeek Dark Segmented Scope Switcher */}
+        <div className="ds-segmented">
           {(
             [
               { id: "all", label: `全部工具 (${overview?.tokens.totalToolsRegistered ?? 215})` },
@@ -298,15 +299,10 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
               key={tab.id}
               onClick={() => {
                 setScope(tab.id);
-                // When switching to personal custom MCPs, default to safe route-only unless user enables auto-exec
                 if (tab.id === "custom") setExecuteTopTool(false);
                 else setExecuteTopTool(true);
               }}
-              className={`rounded-lg px-3 py-1.5 transition ${
-                scope === tab.id
-                  ? "bg-white text-[#4D6BFE] shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
+              className={`ds-segmented-btn ${scope === tab.id ? "ds-segmented-btn--active" : ""}`}
             >
               {tab.label}
             </button>
@@ -315,98 +311,96 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
       </div>
 
       {/* 3-Way Architectural Comparison Cards */}
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="ds-card rounded-2xl border-l-4 border-l-rose-500 p-5">
+      <div className="grid gap-3 lg:grid-cols-3">
+        <div className="ds-card border-l-[3px] border-l-[#f25a5a] p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-rose-600">方案 A · 传统全量挂载</span>
-            <ShieldAlert className="h-4 w-4 text-rose-500" />
+            <span className="text-xs font-medium text-[#f25a5a]">方案 A · 传统全量挂载</span>
+            <ShieldAlert className="h-4 w-4 text-[#f25a5a]" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+          <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
             {result
               ? `${result.tokenAccounting.fullMountTurnTokens.toLocaleString()} tok`
               : `${fullTokens.toLocaleString()} tok`}
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+          <p className="mt-1.5 text-xs leading-relaxed text-[#adb2b8]">
             全量注入当前范围{" "}
-            <strong className="text-slate-700">
-              {result ? result.routeTrace.totalTools : (overview?.tokens.totalToolsRegistered ?? 215)}
+            <strong className="text-[#f9fafb]">
+              {result ? result.routeTrace.totalTools : overview?.tokens.totalToolsRegistered ?? 215}
             </strong>{" "}
             个原生 JSON Schema，首轮消耗{" "}
-            <strong className="text-rose-600">{fullTokens.toLocaleString()} Tokens</strong>。
+            <strong className="text-[#f25a5a]">{fullTokens.toLocaleString()} Tokens</strong>。
           </p>
         </div>
 
-        <div className="ds-card rounded-2xl border-l-4 border-l-amber-500 p-5">
+        <div className="ds-card border-l-[3px] border-l-[#f59e0b] p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-amber-600">方案 B · 朴素动态改 tools/list</span>
-            <Layers className="h-4 w-4 text-amber-500" />
+            <span className="text-xs font-medium text-[#f7ad31]">方案 B · 朴素动态改 tools/list</span>
+            <Layers className="h-4 w-4 text-[#f59e0b]" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+          <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
             {result
               ? `${result.tokenAccounting.naiveDynamicTurnTokens.toLocaleString()} tok`
               : "跨轮破 KV-Cache"}
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-            每次跨领域修改顶层 <code className="rounded bg-slate-100 px-1 text-amber-700">tools/list</code>{" "}
-            导致前缀哈希失效，历史对话被迫按 <strong className="text-amber-700">10 倍全价</strong> 重算。
+          <p className="mt-1.5 text-xs leading-relaxed text-[#adb2b8]">
+            跨领域修改顶层 <code className="ds-inline-code">tools/list</code> 导致前缀哈希失效，历史对话按{" "}
+            <strong className="text-[#f7ad31]">10 倍全价</strong> 重算。
           </p>
         </div>
 
-        <div className="ds-card rounded-2xl border-l-4 border-l-[#4D6BFE] bg-[#EEF2FF]/35 p-5">
+        <div className="ds-card border-l-[3px] border-l-[#3b82f6] p-5 ring-1 ring-white/[0.08]">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#4D6BFE]">
+            <span className="text-xs font-medium text-[#679efe]">
               方案 C · LiteMCP-Router（本方案）
             </span>
-            <CheckCircle2 className="h-4 w-4 text-[#4D6BFE]" />
+            <CheckCircle2 className="h-4 w-4 text-[#4ed17e]" />
           </div>
           <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-2xl font-bold text-[#4D6BFE]">
+            <span className="text-[24px] font-medium text-[#f9fafb]">
               {result
                 ? `${result.tokenAccounting.liteRouterTurnTokens.toLocaleString()} tok`
                 : `${metaTokens} + ~110 tok`}
             </span>
             {result && (
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+              <span className="ds-tag-success rounded-[6px] px-2 py-0.5 text-xs font-medium">
                 省 {result.tokenAccounting.savingsVsFullPct}%
               </span>
             )}
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-            北向冻结 <strong className="text-slate-900">2 个元工具（{metaTokens} tok）</strong> 100% 保前缀
-            KV-Cache + 尾部 TS 签名蒸馏 + 低于 0.35 置信度自动拦截。
+          <p className="mt-1.5 text-xs leading-relaxed text-[#cfd3d6]">
+            北向冻结 <strong className="text-[#f9fafb]">2 个元工具（{metaTokens} tok）</strong> 100% 保前缀
+            KV-Cache + 尾部 TS 签名蒸馏 + 低于 0.35 自动拦截。
           </p>
         </div>
       </div>
 
       {/* Live Interactive Playground */}
-      <div className="ds-card rounded-2xl p-6">
+      <div className="ds-card p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
-              <Zap className="h-4 w-4 text-[#4D6BFE]" />
+            <h2 className="flex items-center gap-2 text-[16px] font-semibold text-[#f9fafb]">
+              <Zap className="h-4 w-4 text-[#60b3fe]" />
               实时语义匹配与调用实测台
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              当前会话：<code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[#4D6BFE]">{sessionId}</code> · 下一轮次：
-              <strong className="text-slate-800">Turn {turn}</strong>
-              {lastToolId ? ` · Markov 上一步：${lastToolId}` : " · 首轮预路由"} ·{" "}
-              已接入私有服务 <strong className="text-[#4D6BFE]">{enabledCustomServers.length}</strong> 个（{customToolCount} 工具）
+            <p className="mt-1 text-xs text-[#adb2b8]">
+              当前会话：<code className="ds-inline-code">{sessionId}</code> · 下一轮次：
+              <strong className="text-[#f9fafb]"> Turn {turn}</strong>
+              {lastToolId ? ` · Markov 上一步：${lastToolId}` : " · 首轮预路由"} · 已接入私有服务{" "}
+              <strong className="text-[#679efe]">{enabledCustomServers.length}</strong> 个（
+              {customToolCount} 工具）
             </p>
           </div>
-          <div className="flex items-center gap-2.5">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700">
+          <div className="flex items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#232324] px-3.5 py-1.5 text-xs text-[#cfd3d6]">
               <input
                 type="checkbox"
                 checked={executeTopTool}
                 onChange={(e) => setExecuteTopTool(e.target.checked)}
-                className="accent-[#4D6BFE]"
+                className="accent-[#3b82f6]"
               />
               自动执行 Top-1
             </label>
-            <button
-              onClick={resetSession}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            >
+            <button onClick={resetSession} className="ds-btn-outlined !h-8 !px-3 !text-xs">
               <RotateCcw className="h-3.5 w-3.5" />
               重置 Turn 1
             </button>
@@ -415,10 +409,10 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
 
         {/* User's Personal Mounted MCP Quick Chips */}
         {customScenarios.length > 0 && (
-          <div className="mt-4">
-            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[#4D6BFE]">
+          <div className="mt-5">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-[#679efe]">
               <Lock className="h-3 w-3" />
-              我的个人托管 MCP 实测样例（支持中文跨语言匹配英文工具）：
+              我的个人托管 MCP 实测样例（支持中英双语跨语言检索）：
             </div>
             <div className="flex flex-wrap gap-2">
               {customScenarios.map((sc) => (
@@ -436,7 +430,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                       executeTopTool: sc.executeTopTool
                     });
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/70 px-3 py-1.5 text-xs font-medium text-[#4D6BFE] transition hover:bg-indigo-100"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#34415b] px-3 py-1.5 text-xs font-medium text-[#a0dcfd] transition-colors hover:bg-[#3f5070] hover:text-[#f9fafb]"
                 >
                   <Boxes className="h-3 w-3" />
                   {sc.title}
@@ -447,8 +441,8 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
         )}
 
         {/* Built-in Quick Chips */}
-        <div className="mt-3">
-          <div className="mb-1.5 text-[11px] font-medium text-slate-400">内置演示与拦截样例：</div>
+        <div className="mt-3.5">
+          <div className="mb-2 text-[11px] font-medium text-[#81858c]">内置演示与拦截样例：</div>
           <div className="flex flex-wrap gap-2">
             {BUILTIN_SCENARIOS.map((sc) => (
               <button
@@ -465,9 +459,9 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                     executeTopTool: sc.executeTopTool
                   });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-[#4D6BFE] hover:bg-[#EEF2FF] hover:text-[#4D6BFE]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#232324] px-3 py-1.5 text-xs text-[#cfd3d6] transition-colors hover:bg-[#2c2c2e] hover:text-[#f9fafb]"
               >
-                <Play className="h-3 w-3 text-[#4D6BFE]" />
+                <Play className="h-3 w-3 text-[#679efe]" />
                 {sc.title}
               </button>
             ))}
@@ -480,7 +474,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
             e.preventDefault();
             void runPrompt();
           }}
-          className="mt-4 space-y-2.5"
+          className="mt-5 space-y-3"
         >
           <div className="flex flex-col gap-2.5 md:flex-row">
             <input
@@ -488,65 +482,64 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="输入任意中文或英文任务，自动在个人托管 MCP 与内置工具池中语义检索..."
-              className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
+              className="ds-input flex-1 px-4 py-2.5 text-sm"
             />
             <button
               type="submit"
               disabled={running}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#4D6BFE] px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#3B57E8] disabled:opacity-50"
+              className="ds-btn-primary !h-[42px] shrink-0 !px-6"
             >
               <Send className="h-4 w-4" />
               {running ? "路由检索中…" : `执行 Turn ${turn}`}
             </button>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <span className="shrink-0 text-[11px] text-slate-500">
-              可选出向 JMESPath <code className="rounded bg-slate-100 px-1 text-[#4D6BFE]">select</code> 投影：
+            <span className="shrink-0 text-[12px] text-[#adb2b8]">
+              可选出向 JMESPath <code className="ds-inline-code">select</code> 投影：
             </span>
             <input
               type="text"
               value={selectExpr}
               onChange={(e) => setSelectExpr(e.target.value)}
               placeholder='例如: items[:3].{id: order_id, amount: amount, reason: reason_code}'
-              className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-800 placeholder-slate-400 focus:border-[#4D6BFE] focus:bg-white focus:outline-none"
+              className="ds-input flex-1 px-3 py-1.5 font-mono text-xs"
             />
           </div>
         </form>
 
         {error && (
-          <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-            {error}
-          </div>
+          <div className="ds-tag-error mt-4 rounded-xl px-4 py-2.5 text-xs">{error}</div>
         )}
 
         {result && (
-          <div className="mt-5 space-y-5">
-            {/* Matched Candidates Table with Confidence + Custom Badge + Inline Manual Call */}
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="mt-6 space-y-4">
+            {/* Matched Candidates List */}
+            <div className="rounded-2xl bg-[#232324] p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-900">
-                  <Sparkles className="h-4 w-4 text-[#4D6BFE]" />
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#f9fafb]">
+                  <Sparkles className="h-4 w-4 text-[#679efe]" />
                   <span>
-                    语义匹配结果（共检索 {result.routeTrace.totalTools} 工具 · 耗时 {result.routeTrace.latencyMs}ms ·{" "}
+                    语义匹配结果（共检索 {result.routeTrace.totalTools} 工具 · 耗时{" "}
+                    {result.routeTrace.latencyMs}ms ·{" "}
                     {result.routeTrace.embedModel || result.routeTrace.embedBackend}）
                   </span>
                 </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] text-slate-600">
+                <span className="rounded-full bg-[#353638] px-2.5 py-0.5 font-mono text-[11px] text-[#cfd3d6]">
                   门槛 ≥ {(result.routeTrace.minConfidenceThreshold ?? 0.35).toFixed(2)} · 最高原始{" "}
                   {(result.routeTrace.topRawConfidence ?? 0).toFixed(2)}
                 </span>
               </div>
 
               {result.routeTrace.candidates.length === 0 ? (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div className="ds-tag-warn flex items-start gap-2.5 rounded-xl px-4 py-3 text-xs">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#f59e0b]" />
                   <div>
-                    <div className="font-semibold">
-                      已触发低置信度拦截（返回 0 个工具）
-                    </div>
-                    <div className="mt-0.5 text-amber-800">
-                      所有候选工具综合置信度均低于 {(result.routeTrace.minConfidenceThreshold ?? 0.35).toFixed(2)}
-                      （最高 {(result.routeTrace.topRawConfidence ?? 0).toFixed(2)}），本次不注入任何工具签名，也不唤醒下游服务。
+                    <div className="font-semibold">已触发低置信度拦截（返回 0 个工具）</div>
+                    <div className="mt-0.5 opacity-90">
+                      所有候选工具综合置信度均低于{" "}
+                      {(result.routeTrace.minConfidenceThreshold ?? 0.35).toFixed(2)}（最高{" "}
+                      {(result.routeTrace.topRawConfidence ?? 0).toFixed(2)}
+                      ），本次不注入任何工具签名，也不唤醒下游服务。
                     </div>
                   </div>
                 </div>
@@ -558,25 +551,27 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                     return (
                       <div
                         key={c.toolId}
-                        className={`rounded-xl border p-3 text-xs transition ${
+                        className={`rounded-xl p-3.5 text-xs transition ${
                           c.isCustom
-                            ? "border-[#C7D2FE] bg-[#EEF2FF]/35"
-                            : "border-slate-200/90 bg-slate-50/60"
+                            ? "bg-[#2c2c2e] ring-1 ring-[#679efe]/35"
+                            : "bg-[#2c2c2e] ring-1 ring-white/[0.06]"
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-white font-mono text-[11px] font-bold text-slate-700 ring-1 ring-slate-200">
+                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#353638] font-mono text-[11px] font-semibold text-[#f9fafb]">
                               #{idx + 1}
                             </span>
-                            <span className="font-mono font-semibold text-[#4D6BFE]">{c.toolId}</span>
+                            <span className="font-mono font-semibold text-[#679efe]">
+                              {c.toolId}
+                            </span>
                             {c.isCustom ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-[#4D6BFE] px-2 py-0.5 text-[10px] font-semibold text-white">
+                              <span className="ds-tag-info inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium">
                                 <Lock className="h-2.5 w-2.5" />
                                 我的托管
                               </span>
                             ) : (
-                              <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                              <span className="ds-tag-neutral rounded-[4px] px-1.5 py-0.5 text-[10px]">
                                 内置 · {c.domainZh}
                               </span>
                             )}
@@ -584,25 +579,25 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
 
                           <div className="flex flex-wrap items-center gap-3">
                             <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-                              <span className="text-slate-400">
+                              <span className="text-[#81858c]">
                                 cos {c.vectorScore.toFixed(3)} · bm25 {c.bm25Score.toFixed(0)}
                               </span>
                               <div className="flex items-center gap-1.5">
-                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
+                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[#1b1b1c]">
                                   <div
                                     className={`h-full rounded-full ${
                                       confPct >= 65
-                                        ? "bg-emerald-500"
+                                        ? "bg-[#22c55e]"
                                         : confPct >= 45
-                                          ? "bg-[#4D6BFE]"
-                                          : "bg-amber-500"
+                                          ? "bg-[#3b82f6]"
+                                          : "bg-[#f59e0b]"
                                     }`}
                                     style={{ width: `${Math.min(100, confPct)}%` }}
                                   />
                                 </div>
-                                <span className="font-semibold text-slate-800">{confPct}%</span>
+                                <span className="font-semibold text-[#f9fafb]">{confPct}%</span>
                               </div>
-                              <span className="text-emerald-600">
+                              <span className="text-[#4ed17e]">
                                 {c.rawSchemaTokens}→{c.distilledTokens} tok
                               </span>
                             </div>
@@ -619,7 +614,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                                   setManualOutput(null);
                                 }
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
+                              className="ds-btn-ghost !h-7 !px-2.5 !text-[11px]"
                             >
                               <Wrench className="h-3 w-3" />
                               {isManualOpen ? "收起试调" : "传参试调"}
@@ -627,32 +622,34 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                           </div>
                         </div>
 
-                        <p className="mt-1.5 line-clamp-2 text-[11px] text-slate-600">{c.summaryZh}</p>
-                        <div className="mt-1 truncate font-mono text-[10px] text-slate-500">
+                        <p className="mt-1.5 line-clamp-2 text-[11px] text-[#cfd3d6]">
+                          {c.summaryZh}
+                        </p>
+                        <div className="mt-1 truncate font-mono text-[10px] text-[#81858c]">
                           {c.tsSignature}
                         </div>
 
                         {isManualOpen && (
-                          <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                          <div className="mt-3 space-y-2 border-t border-white/[0.08] pt-3">
                             <div className="flex flex-col gap-2 sm:flex-row">
                               <textarea
                                 rows={2}
                                 value={manualArgsJson}
                                 onChange={(e) => setManualArgsJson(e.target.value)}
                                 placeholder='输入该工具真实 JSON 参数，例如 {"owner":"...","repo":"..."}'
-                                className="flex-1 rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-800 focus:border-[#4D6BFE] focus:outline-none"
+                                className="ds-input flex-1 !bg-[#1b1b1c] p-2 font-mono text-[11px]"
                               />
                               <button
                                 type="button"
                                 disabled={manualBusy}
                                 onClick={() => void handleManualCall(c.toolId)}
-                                className="self-start rounded-lg bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8] disabled:opacity-50"
+                                className="ds-btn-primary !h-9 self-start !px-4 !text-xs"
                               >
                                 {manualBusy ? "调用中…" : "执行调用"}
                               </button>
                             </div>
                             {manualOutput && (
-                              <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
+                              <pre className="ds-code-block max-h-48 overflow-auto p-3 text-[11px] text-[#4ed17e]">
                                 {manualOutput}
                               </pre>
                             )}
@@ -667,38 +664,38 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
 
             {/* Bottom Split: Distilled TS Block + Execution Result */}
             <div className="grid gap-4 lg:grid-cols-2">
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4D6BFE]">
+              <div className="space-y-3 rounded-2xl bg-[#232324] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#679efe]">
                     <Sparkles className="h-3.5 w-3.5" />
                     尾部软暴露紧凑签名（{result.routeTrace.renderedTokens} Tokens）
                   </span>
-                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700">
+                  <span className="ds-tag-success rounded-[6px] px-2 py-0.5 font-mono text-[10px] font-medium">
                     {result.strategy === "turn1_zero_rtt_preroute"
                       ? "Turn-1 Zero-RTT"
                       : "Turn-2+ KV-Cache Frozen"}
                   </span>
                 </div>
-                <div className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700">
+                <div className="whitespace-pre-wrap text-xs leading-relaxed text-[#cfd3d6]">
                   {result.answer}
                 </div>
-                <pre className="max-h-44 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
+                <pre className="ds-code-block max-h-44 overflow-auto p-3 text-[11px] text-[#4ed17e]">
                   {result.routeTrace.renderedBlock}
                 </pre>
               </div>
 
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+              <div className="space-y-3 rounded-2xl bg-[#232324] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                    <FileJson className="h-3.5 w-3.5 text-[#4D6BFE]" />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f9fafb]">
+                    <FileJson className="h-3.5 w-3.5 text-[#679efe]" />
                     工具执行与出向裁剪载荷
                   </span>
                   {result.executedTool && (
                     <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-                      <span className="text-slate-500">
+                      <span className="text-[#81858c]">
                         原始 {result.executedTool.rawOutputTokens.toLocaleString()} tok
                       </span>
-                      <span className="font-semibold text-emerald-600">
+                      <span className="font-semibold text-[#4ed17e]">
                         → 净出向 {result.executedTool.prunedOutputTokens.toLocaleString()} tok
                         {result.executedTool.outboundSavingsPct > 0
                           ? ` (-${result.executedTool.outboundSavingsPct}%)`
@@ -711,22 +708,26 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                 {result.executedTool ? (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono font-medium text-[#4D6BFE]">
+                      <span className="font-mono font-medium text-[#679efe]">
                         {result.executedTool.toolId} @ {result.executedTool.serverId}
                       </span>
                       {result.executedTool.cursor && (
                         <button
                           onClick={() => void fetchNextPage()}
-                          className="rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-2.5 py-1 font-mono text-[11px] font-medium text-[#4D6BFE] hover:bg-indigo-100"
+                          className="ds-tag-info rounded-lg px-2.5 py-1 font-mono text-[11px] font-medium transition hover:brightness-110"
                         >
                           游标 {result.executedTool.cursor} 拉取第 2 页 →
                         </button>
                       )}
                     </div>
-                    <pre className="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-slate-200">
+                    <pre className="ds-code-block max-h-56 overflow-auto p-3 text-[11px] text-[#cfd3d6]">
                       {(() => {
                         try {
-                          return JSON.stringify(JSON.parse(result.executedTool.previewText), null, 2);
+                          return JSON.stringify(
+                            JSON.parse(result.executedTool.previewText),
+                            null,
+                            2
+                          );
                         } catch {
                           return result.executedTool.previewText;
                         }
@@ -734,7 +735,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                     </pre>
                   </>
                 ) : (
-                  <div className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
+                  <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#1b1b1c] p-6 text-center text-xs text-[#81858c]">
                     {result.routeTrace.candidates.length === 0
                       ? "未命中达标工具，未执行任何下游调用。"
                       : "当前为「仅语义匹配模式」，请点击上方任意命中工具的「传参试调」按钮传入真实参数执行。"}
@@ -743,10 +744,10 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
 
                 {page2Preview && (
                   <div>
-                    <div className="mb-1 text-[11px] font-semibold text-emerald-700">
-                      ✅ 游标分页第 2 页实测返回（无需重新查询下游）：
+                    <div className="mb-1.5 text-[11px] font-semibold text-[#4ed17e]">
+                      游标分页第 2 页实测返回（无需重新查询下游）：
                     </div>
-                    <pre className="max-h-40 overflow-auto rounded-lg border border-emerald-200 bg-slate-900 p-2.5 font-mono text-[11px] text-emerald-300">
+                    <pre className="ds-code-block max-h-40 overflow-auto p-3 text-[11px] text-[#4ed17e]">
                       {(() => {
                         try {
                           return JSON.stringify(JSON.parse(page2Preview), null, 2);

@@ -50,84 +50,90 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
   const yOf = (val: number) => padT + plotH - (val / maxCumTokens) * plotH;
 
   const buildPath = (getter: (p: (typeof points)[number]) => number) =>
-    points.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(getter(p)).toFixed(1)}`).join(" ");
+    points
+      .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(getter(p)).toFixed(1)}`)
+      .join(" ");
 
   const activePoint =
-    hoverTurn !== null ? points.find((p) => p.turn === hoverTurn) ?? points[points.length - 1] : points[points.length - 1];
+    hoverTurn !== null
+      ? points.find((p) => p.turn === hoverTurn) ?? points[points.length - 1]
+      : points[points.length - 1];
 
   return (
     <div className="space-y-5">
+      <div className="ds-divider" />
+
       {tokens && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="ds-card rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="ds-card p-4">
+            <div className="flex items-center justify-between text-xs text-[#adb2b8]">
               <span>入向 Schema 压缩率</span>
-              <TrendingDown className="h-4 w-4 text-emerald-600" />
+              <TrendingDown className="h-4 w-4 text-[#4ed17e]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-600">
+            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#4ed17e]">
               {tokens.inboundCompressionPct}%
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-500">
-              {tokens.fullCatalogTokens.toLocaleString()} → {tokens.firstTurnProxyTokens} tok (首轮)
+            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
+              {tokens.fullCatalogTokens.toLocaleString()} → {tokens.firstTurnProxyTokens} tok
             </div>
           </div>
 
-          <div className="ds-card rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500">
+          <div className="ds-card p-4">
+            <div className="flex items-center justify-between text-xs text-[#adb2b8]">
               <span>单工具 TS 蒸馏压缩</span>
-              <Activity className="h-4 w-4 text-[#4D6BFE]" />
+              <Activity className="h-4 w-4 text-[#679efe]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#4D6BFE]">
+            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#679efe]">
               {tokens.schemaDistillationSavingsPct}%
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-500">
+            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
               均 {tokens.avgRawToolTokens} → {tokens.avgDistilledToolTokens} tok / tool
             </div>
           </div>
 
-          <div className="ds-card rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>{turns} 轮总省成本（含 KV-Cache）</span>
-              <Coins className="h-4 w-4 text-amber-500" />
+          <div className="ds-card p-4">
+            <div className="flex items-center justify-between text-xs text-[#adb2b8]">
+              <span>{turns} 轮总省成本（含缓存）</span>
+              <Coins className="h-4 w-4 text-[#f59e0b]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
               {benchmark ? `${benchmark.totals.savingsVsFullPct}%` : "…"}
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-500">
+            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
               {benchmark
-                ? `¥${benchmark.totals.liteRouterRmb.toFixed(3)} vs ¥${benchmark.totals.fullMountRmb.toFixed(3)} / 会话`
+                ? `¥${benchmark.totals.liteRouterRmb.toFixed(3)} vs ¥${benchmark.totals.fullMountRmb.toFixed(3)}`
                 : "计算中"}
             </div>
           </div>
 
-          <div className="ds-card rounded-2xl p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500">
+          <div className="ds-card p-4">
+            <div className="flex items-center justify-between text-xs text-[#adb2b8]">
               <span>本地 Ajv 免费拦截</span>
-              <ShieldCheck className="h-4 w-4 text-[#4D6BFE]" />
+              <ShieldCheck className="h-4 w-4 text-[#60b3fe]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
               {tokens.totalValidationIntercepts} 次
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-500">
-              网关累计省 {tokens.totalSavedTokens.toLocaleString()} Tokens
+            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
+              累计省 {tokens.totalSavedTokens.toLocaleString()} Tokens
             </div>
           </div>
         </div>
       )}
 
       {/* 20-turn KV-Cache cumulative cost curve */}
-      <div className="ds-card rounded-2xl p-5">
+      <div className="ds-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              {turns} 轮跨领域长对话 KV-Cache 累计等效 Token 与人民币成本曲线
+            <h2 className="text-[15px] font-semibold text-[#f9fafb]">
+              {turns} 轮跨领域长对话 KV-Cache 累计等效 Token 与成本曲线
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              基于 <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[#4D6BFE]">js-tiktoken</code> 实测全量 Schema 基线（
+            <p className="mt-1 text-xs text-[#adb2b8]">
+              基于 <code className="ds-inline-code">js-tiktoken</code> 实测全量 Schema 基线（
               {tokens?.fullCatalogTokens.toLocaleString()} tok）与 1 折缓存折扣（c = 0.1）精确建模
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[#cfd3d6]">
             <label className="flex items-center gap-2">
               <span>对话轮次: {turns}</span>
               <input
@@ -136,7 +142,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                 max={30}
                 value={turns}
                 onChange={(e) => setTurns(Number(e.target.value))}
-                className="w-24 accent-[#4D6BFE]"
+                className="w-24 accent-[#3b82f6]"
               />
             </label>
             <label className="flex items-center gap-2">
@@ -148,31 +154,31 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                 step={200}
                 value={rawOutputTokens}
                 onChange={(e) => setRawOutputTokens(Number(e.target.value))}
-                className="w-24 accent-[#4D6BFE]"
+                className="w-24 accent-[#3b82f6]"
               />
             </label>
           </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-5 text-xs">
-          <span className="inline-flex items-center gap-1.5 text-rose-600">
-            <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
-            传统全量挂载 215 工具
+          <span className="inline-flex items-center gap-1.5 text-[#f25a5a]">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#f25a5a]" />
+            传统全量挂载工具
           </span>
-          <span className="inline-flex items-center gap-1.5 text-amber-600">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+          <span className="inline-flex items-center gap-1.5 text-[#f7ad31]">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#f59e0b]" />
             朴素动态改 tools/list（破 KV-Cache 陷阱）
           </span>
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#4D6BFE]">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#4D6BFE]" />
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#60b3fe]">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#3b82f6]" />
             LiteMCP-Router（冻结前缀 100% 命中缓存 + 双向压缩）
           </span>
         </div>
 
         {points.length > 0 && (
           <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_250px]">
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2">
-              <svg viewBox={`0 0 ${svgW} ${svgH}`} className="h-64 w-full min-w-[540px]">
+            <div className="overflow-x-auto rounded-xl bg-[#232324] p-3">
+              <svg viewBox={`0 0 ${svgW} ${svgH}`} className="h-64 w-full min-w-[520px]">
                 {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                   const y = padT + plotH * (1 - frac);
                   const val = Math.round(maxCumTokens * frac);
@@ -183,15 +189,14 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                         y1={y}
                         x2={svgW - padR}
                         y2={y}
-                        stroke="#e2e8f0"
-                        strokeDasharray="3 3"
+                        stroke="rgba(255,255,255,0.12)"
                       />
                       <text
                         x={padL - 8}
                         y={y + 4}
                         textAnchor="end"
-                        fill="#64748b"
-                        fontSize="10"
+                        fill="#969696"
+                        fontSize="11"
                         fontFamily="monospace"
                       >
                         {val >= 1000 ? `${Math.round(val / 1000)}k` : val}
@@ -203,7 +208,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                 <path
                   d={buildPath((p) => p.fullMountCumulativeTokens)}
                   fill="none"
-                  stroke="#f43f5e"
+                  stroke="#f25a5a"
                   strokeWidth="2.5"
                 />
                 <path
@@ -216,7 +221,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                 <path
                   d={buildPath((p) => p.liteRouterCumulativeTokens)}
                   fill="none"
-                  stroke="#4D6BFE"
+                  stroke="#3b82f6"
                   strokeWidth="3"
                 />
 
@@ -242,7 +247,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                           y1={padT}
                           x2={cx}
                           y2={padT + plotH}
-                          stroke="#94a3b8"
+                          stroke="rgba(255,255,255,0.25)"
                           strokeWidth="1"
                         />
                       )}
@@ -258,15 +263,15 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                         cx={cx}
                         cy={yOf(p.liteRouterCumulativeTokens)}
                         r={isActive ? 5 : 3}
-                        fill="#4D6BFE"
+                        fill="#60b3fe"
                       />
                       {(p.turn === 1 || p.turn % 5 === 0 || p.turn === points.length) && (
                         <text
                           x={cx}
                           y={svgH - 10}
                           textAnchor="middle"
-                          fill="#64748b"
-                          fontSize="10"
+                          fill="#969696"
+                          fontSize="11"
                           fontFamily="monospace"
                         >
                           T{p.turn}
@@ -279,53 +284,57 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
             </div>
 
             {activePoint && benchmark && (
-              <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+              <div className="flex flex-col justify-between rounded-xl bg-[#232324] p-4 text-xs">
                 <div>
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <span className="font-semibold text-slate-900">第 {activePoint.turn} 轮累计对账</span>
+                  <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
+                    <span className="font-semibold text-[#f9fafb]">
+                      第 {activePoint.turn} 轮累计对账
+                    </span>
                     {activePoint.prefixCacheBrokenOnNaive && (
-                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                        朴素动态破缓存
+                      <span className="ds-tag-warn rounded px-1.5 py-0.5 text-[10px] font-medium">
+                        动态破缓存
                       </span>
                     )}
                   </div>
 
                   <div className="mt-3 space-y-2.5 font-mono tabular-nums">
                     <div>
-                      <div className="text-[11px] text-rose-600">传统全量挂载</div>
-                      <div className="text-sm font-bold text-slate-900">
+                      <div className="text-[11px] text-[#f25a5a]">传统全量挂载</div>
+                      <div className="text-sm font-semibold text-[#f9fafb]">
                         {activePoint.fullMountCumulativeTokens.toLocaleString()} tok
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-[#81858c]">
                         ≈ ¥{activePoint.fullMountCumulativeRmb.toFixed(4)}
                       </div>
                     </div>
 
                     <div>
-                      <div className="text-[11px] text-amber-600">朴素动态改 tools/list</div>
-                      <div className="text-sm font-bold text-slate-900">
+                      <div className="text-[11px] text-[#f7ad31]">朴素动态改 tools/list</div>
+                      <div className="text-sm font-semibold text-[#f9fafb]">
                         {activePoint.naiveDynamicCumulativeTokens.toLocaleString()} tok
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-[#81858c]">
                         ≈ ¥{activePoint.naiveDynamicCumulativeRmb.toFixed(4)}
                       </div>
                     </div>
 
-                    <div className="rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] p-2.5">
-                      <div className="text-[11px] font-medium text-[#4D6BFE]">LiteMCP-Router（本方案）</div>
-                      <div className="text-base font-bold text-[#4D6BFE]">
+                    <div className="rounded-xl bg-[#34415b] p-2.5">
+                      <div className="text-[11px] font-medium text-[#a0dcfd]">
+                        LiteMCP-Router（本方案）
+                      </div>
+                      <div className="text-base font-semibold text-[#f9fafb]">
                         {activePoint.liteRouterCumulativeTokens.toLocaleString()} tok
                       </div>
-                      <div className="text-[11px] text-indigo-700">
+                      <div className="text-[11px] text-[#cfd3d6]">
                         ≈ ¥{activePoint.liteRouterCumulativeRmb.toFixed(4)}
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="mt-3 border-t border-slate-200 pt-2 text-[11px] text-slate-600">
-                  对比朴素动态破缓存方案仍再省{" "}
-                  <span className="font-mono font-bold text-[#4D6BFE]">
+                <div className="mt-3 border-t border-white/[0.08] pt-2.5 text-[11px] text-[#adb2b8]">
+                  对比朴素动态方案仍再省{" "}
+                  <span className="font-mono font-semibold text-[#60b3fe]">
                     {benchmark.totals.savingsVsNaivePct}%
                   </span>
                 </div>
@@ -336,58 +345,56 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
       </div>
 
       {events.length > 0 && (
-        <div className="ds-card rounded-2xl p-5">
+        <div>
           <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">实时 SSE 省 Token 遥测流</h3>
-            <span className="font-mono text-[11px] text-slate-400">最近 {events.length} 条</span>
+            <h3 className="text-[15px] font-semibold text-[#f9fafb]">实时 SSE 省 Token 遥测流</h3>
+            <span className="font-mono text-[11px] text-[#81858c]">最近 {events.length} 条</span>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="ds-table-wrap overflow-x-auto">
+            <table className="ds-table">
               <thead>
-                <tr className="border-b border-slate-100 text-[11px] text-slate-400">
-                  <th className="py-2 pr-3 font-medium">时间</th>
-                  <th className="py-2 pr-3 font-medium">动作</th>
-                  <th className="py-2 pr-3 font-medium">目标工具 / 查询</th>
-                  <th className="py-2 pr-3 font-medium">入向 Schema</th>
-                  <th className="py-2 pr-3 font-medium">出向载荷</th>
-                  <th className="py-2 pr-3 font-medium">计费</th>
-                  <th className="py-2 font-medium">耗时</th>
+                <tr>
+                  <th>时间</th>
+                  <th>动作</th>
+                  <th>目标工具 / 查询</th>
+                  <th>入向 Schema</th>
+                  <th>出向载荷</th>
+                  <th>计费</th>
+                  <th>耗时</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 font-mono text-[11px] tabular-nums">
+              <tbody className="font-mono text-[12px] tabular-nums">
                 {events.slice(0, 10).map((evt) => (
-                  <tr key={evt.id} className="hover:bg-slate-50">
-                    <td className="py-2 pr-3 text-slate-500">
+                  <tr key={evt.id}>
+                    <td className="whitespace-nowrap text-[#adb2b8]">
                       {new Date(evt.timestamp).toLocaleTimeString()}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          evt.validationRejected
-                            ? "bg-amber-50 text-amber-700"
-                            : "bg-[#EEF2FF] text-[#4D6BFE]"
+                          evt.validationRejected ? "ds-tag-warn" : "ds-tag-info"
                         }`}
                       >
                         {evt.action}
                       </span>
                     </td>
-                    <td className="max-w-[200px] truncate py-2 pr-3 text-slate-800">
+                    <td className="max-w-[200px] truncate text-[#f9fafb]">
                       {evt.toolId || (evt.queries ? evt.queries.join(" / ") : "—")}
                     </td>
-                    <td className="py-2 pr-3 text-emerald-600">
+                    <td className="text-[#4ed17e]">
                       {evt.rawInputSchemaTokens > 0
                         ? `${evt.rawInputSchemaTokens.toLocaleString()} → ${evt.actualInputSchemaTokens}`
                         : "—"}
                     </td>
-                    <td className="py-2 pr-3 text-[#4D6BFE]">
+                    <td className="text-[#679efe]">
                       {evt.rawOutputTokens > 0
                         ? `${evt.rawOutputTokens.toLocaleString()} → ${evt.prunedOutputTokens}`
                         : "—"}
                     </td>
-                    <td className="py-2 pr-3 text-slate-800">
+                    <td className="text-[#cfd3d6]">
                       {evt.costYuan !== undefined ? `¥${evt.costYuan.toFixed(5)}` : "—"}
                     </td>
-                    <td className="py-2 text-slate-500">{evt.latencyMs}ms</td>
+                    <td className="text-[#adb2b8]">{evt.latencyMs}ms</td>
                   </tr>
                 ))}
               </tbody>

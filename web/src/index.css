@@ -2,34 +2,404 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================================
+ * DeepSeek Open Platform Dark Mode Design Tokens
+ * Extracted from https://platform.deepseek.com (body.dark + body[data-ds-dark-theme])
+ * ============================================================================ */
+:root,
+body[data-ds-dark-theme="dark"] {
+  color-scheme: dark;
+
+  --dsw-font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans",
+    "Helvetica Neue", sans-serif;
+  --ds-font-family-code: "JetBrains Mono", "Fira Code", Menlo, Monaco, Consolas,
+    "Cascadia Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
+
+  /* Static neutral bluish dark ramp */
+  --dsw-static-neutral-bluish-00: #ffffff;
+  --dsw-static-neutral-bluish-50: #f9fafb;
+  --dsw-static-neutral-bluish-100: #ebeef2;
+  --dsw-static-neutral-bluish-300: #cfd3d6;
+  --dsw-static-neutral-bluish-400: #adb2b8;
+  --dsw-static-neutral-bluish-500: #979da6;
+  --dsw-static-neutral-bluish-600: #81858c;
+  --dsw-static-neutral-bluish-700: #61666b;
+  --dsw-static-neutral-bluish-750: #43454a;
+  --dsw-static-neutral-bluish-800: #353638;
+  --dsw-static-neutral-bluish-850: #2c2c2e;
+  --dsw-static-neutral-bluish-875: #232324;
+  --dsw-static-neutral-bluish-900: #1b1b1c;
+  --dsw-static-neutral-bluish-950: #151517;
+  --dsw-static-neutral-bluish-1000: #0f1115;
+
+  /* Semantic surfaces */
+  --dsw-alias-bg-base: var(--dsw-static-neutral-bluish-950);
+  --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-900);
+  --dsw-alias-bg-layer-1: var(--dsw-static-neutral-bluish-875);
+  --dsw-alias-bg-layer-2: var(--dsw-static-neutral-bluish-850);
+  --dsw-alias-bg-layer-3: var(--dsw-static-neutral-bluish-800);
+  --dsw-alias-bg-module-platform: var(--dsw-static-neutral-bluish-800);
+  --dsw-alias-bg-overlay: var(--dsw-static-neutral-bluish-700);
+  --dsw-specific-sidebar-nav-item-hover: var(--dsw-static-neutral-bluish-850);
+  --dsw-specific-sidebar-nav-item-active: var(--dsw-static-neutral-bluish-750);
+  --dsw-alias-markdown-code-block: var(--dsw-static-neutral-bluish-900);
+  --dsw-alias-markdown-code-segment-unselected: var(--dsw-static-neutral-bluish-900);
+  --dsw-alias-markdown-code-segment-selected: var(--dsw-static-neutral-bluish-800);
+
+  /* Text / Labels */
+  --dsw-alias-label-primary: var(--dsw-static-neutral-bluish-50);
+  --dsw-alias-label-primary-foreground: var(--dsw-static-neutral-bluish-1000);
+  --dsw-alias-label-secondary: var(--dsw-static-neutral-bluish-300);
+  --dsw-alias-label-tertiary: var(--dsw-static-neutral-bluish-400);
+  --dsw-alias-label-caption: var(--dsw-static-neutral-bluish-600);
+  --dsw-alias-label-dimmed: var(--dsw-static-neutral-bluish-750);
+
+  /* Borders & Interactive Overlays */
+  --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+  --dsw-alias-border-l2: rgba(255, 255, 255, 0.12);
+  --dsw-alias-border-l3: rgba(255, 255, 255, 0.16);
+  --dsw-alias-border-l4: rgba(255, 255, 255, 0.2);
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.14);
+  --dsw-alias-interactive-bg-hover-danger: rgba(242, 90, 90, 0.15);
+
+  /* Brand & Status */
+  --dsw-static-blue-500: #3b82f6;
+  --dsw-static-deepseek-400: #679efe;
+  --dsw-static-deepseek-450: #5686fe;
+  --dsw-static-deepseek-500: #3964fe;
+  --dsw-static-deepseek-800: #34415b;
+  --dsw-static-deepseek-900: #283142;
+
+  --dsw-alias-state-business-primary: #679efe;
+  --dsw-alias-state-business-tertiary: #34415b;
+  --dsw-alias-state-success-primary: #22c55e;
+  --dsw-alias-state-success-secondary: #4ed17e;
+  --dsw-alias-state-success-tertiary: #233c2c;
+  --dsw-alias-state-warn-primary: #f59e0b;
+  --dsw-alias-state-warn-secondary: #f7ad31;
+  --dsw-alias-state-warn-label: #dd8629;
+  --dsw-alias-state-warn-tertiary: #27241f;
+  --dsw-alias-state-error-primary: #f25a5a;
+
+  /* Buttons & Scrollbar */
+  --dsw-alias-button-primary-fill: #f9fafb;
+  --dsw-alias-button-primary-hover: #ebeef2;
+  --dsw-alias-scrollbar-bg-l1: #3c3c3d;
+  --dsw-alias-scrollbar-hover-l1: #545557;
+
+  /* Transition easing */
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-transition-duration: 0.2s;
+}
+
 @layer base {
+  html,
   body {
-    background-color: #f7f8fa;
-    color: #111827;
+    background-color: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: var(--dsw-font-family);
     font-feature-settings: "tnum" on, "lnum" on;
     min-height: 100vh;
   }
 
+  select option {
+    background-color: #2c2c2e;
+    color: #f9fafb;
+  }
+
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 10px;
+    height: 10px;
   }
   ::-webkit-scrollbar-track {
-    background: #f1f5f9;
+    background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #cbd5e1;
-    border-radius: 3px;
+    background-color: var(--dsw-alias-scrollbar-bg-l1);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #94a3b8;
+    background-color: var(--dsw-alias-scrollbar-hover-l1);
+    border: 2px solid transparent;
+    background-clip: content-box;
   }
 }
 
+/* ============================================================================
+ * DeepSeek Component Primitives
+ * ============================================================================ */
+@layer components {
+/* Primary platform card (.bba7a154 / ._89c6236) */
 .ds-card {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  background-color: var(--dsw-alias-bg-module-platform);
+  border-radius: 16px;
+}
+
+/* Secondary nested layer card */
+.ds-card-layer {
+  background-color: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px;
+}
+
+/* Embedded Dark Table Container (.d4e0afbd + .ds-table--embedded) */
+.ds-table-wrap {
+  background-color: var(--dsw-alias-bg-module-platform);
+  border-radius: 12px;
+  padding: 10px 14px 4px;
+}
+
+.ds-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.ds-table thead th {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  padding: 10px 10px;
+  box-shadow: inset 0 -1px 0 var(--dsw-alias-border-l2);
+  white-space: nowrap;
+}
+
+.ds-table tbody td {
+  padding: 14px 10px;
+  box-shadow: inset 0 -1px 0 var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.ds-table tbody tr:last-child td {
+  box-shadow: none;
+}
+
+.ds-table tbody tr:hover td {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+/* DeepSeek Signature White Inverted Primary Capsule Button */
+.ds-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-width: 72px;
+  padding: 0 16px;
+  border-radius: 9999px;
+  background-color: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    opacity var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.ds-btn-primary:hover:not(:disabled) {
+  background-color: var(--dsw-alias-button-primary-hover);
+}
+.ds-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* DeepSeek Outlined Neutral Capsule Button */
+.ds-btn-outlined {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-width: 72px;
+  padding: 0 16px;
+  border-radius: 9999px;
+  background-color: transparent;
+  border: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.ds-btn-outlined:hover:not(:disabled) {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+.ds-btn-outlined:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Compact Dark Action Button inside cards */
+.ds-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.ds-btn-ghost:hover:not(:disabled) {
+  background-color: var(--dsw-alias-interactive-bg-active);
+}
+.ds-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Filter Pill (._10475e1) */
+.ds-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background-color: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.ds-filter-pill:hover {
+  background-color: #3f4145;
+}
+.ds-filter-pill-sep {
+  width: 1px;
+  height: 14px;
+  background-color: rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+/* Segmented Control (.ds-segmented) */
+.ds-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 10px;
+  background-color: var(--dsw-alias-markdown-code-segment-unselected);
+}
+.ds-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.ds-segmented-btn:hover:not(.ds-segmented-btn--active) {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+.ds-segmented-btn--active {
+  background-color: var(--dsw-alias-markdown-code-segment-selected);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+/* Modal Surface (.ds-modal-content) */
+.ds-modal {
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  border-radius: 24px;
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l1),
+    0 0 1px 0 rgba(0, 0, 0, 0.35),
+    0 16px 40px 0 rgba(0, 0, 0, 0.52);
+}
+
+/* Dark Input / Textarea / Select (.ds-input) */
+.ds-input {
+  width: 100%;
+  background-color: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  color: var(--dsw-alias-label-primary);
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+.ds-input::placeholder {
+  color: var(--dsw-alias-label-caption);
+}
+.ds-input:focus {
+  outline: none;
+  border-color: rgba(249, 250, 251, 0.55);
+}
+.ds-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Code blocks */
+.ds-code-block {
+  background-color: var(--dsw-alias-markdown-code-block);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  font-family: var(--ds-font-family-code);
+}
+
+.ds-inline-code {
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-state-business-primary);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-family: var(--ds-font-family-code);
+  font-size: 0.92em;
+}
+
+/* Horizontal section divider (#usage-board-divide) */
+.ds-divider {
+  height: 1px;
+  width: 100%;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* Semantic Status Tags (.ds-tag) */
+.ds-tag-info {
+  background-color: var(--dsw-alias-state-business-tertiary);
+  color: var(--dsw-alias-state-business-primary);
+}
+.ds-tag-success {
+  background-color: var(--dsw-alias-state-success-tertiary);
+  color: var(--dsw-alias-state-success-secondary);
+}
+.ds-tag-warn {
+  background-color: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-secondary);
+}
+.ds-tag-error {
+  background-color: var(--dsw-alias-interactive-bg-hover-danger);
+  color: var(--dsw-alias-state-error-primary);
+}
+.ds-tag-neutral {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+}
 }
 
 .tabular-nums {

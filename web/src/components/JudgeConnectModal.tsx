@@ -58,103 +58,105 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
-      <div className="ds-card relative w-full max-w-2xl rounded-2xl p-6 shadow-2xl">
+    <div className="fixed inset-0 z-[60] !mt-0 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]">
+      <div className="ds-modal relative max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6">
         <button
           onClick={onClose}
-          className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          className="absolute right-5 top-5 rounded-lg p-1.5 text-[#adb2b8] transition-colors hover:bg-white/[0.08] hover:text-[#f9fafb]"
           aria-label="关闭"
         >
           <X className="h-5 w-5" />
         </button>
 
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EEF2FF] text-[#4D6BFE]">
+        <div className="flex items-center gap-3 pr-8">
+          <div className="ds-tag-info flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
             <Plug className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">接入 MCP Streamable HTTP（Bearer 鉴权）</h2>
-            <p className="text-xs text-slate-500">
-              先在「API keys」申请密钥，再携带 Authorization: Bearer 头接入任意 MCP 客户端，自动按量计费
+            <h2 className="text-[16px] font-semibold text-[#f9fafb]">
+              接入 MCP Streamable HTTP（Bearer 鉴权）
+            </h2>
+            <p className="mt-0.5 text-xs text-[#adb2b8]">
+              先在「API keys」创建密钥，再携带 Authorization: Bearer 头接入任意 MCP 客户端
             </p>
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/70 px-3.5 py-2.5 text-xs text-slate-700">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#232324] px-4 py-3 text-xs text-[#cfd3d6]">
           <span>还没有自己的 Bearer API Key？</span>
           <button
             onClick={() => {
               onClose();
               onGoToApiKeys();
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#4D6BFE] px-3 py-1.5 font-medium text-white hover:bg-[#3B57E8]"
+            className="ds-btn-primary !h-8 !px-3.5 !text-xs"
           >
             <KeyRound className="h-3.5 w-3.5" />
             前往创建 API key
           </button>
         </div>
 
-        <div className="mt-4 space-y-4">
+        <div className="mt-5 space-y-4">
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs text-slate-600">
+            <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
               <span>Streamable HTTP Endpoint（需带 Bearer Header）</span>
               <button
                 onClick={() => copyText("url", mcpUrl)}
-                className="inline-flex items-center gap-1 font-medium text-[#4D6BFE] hover:underline"
+                className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
               >
                 {copiedId === "url" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copiedId === "url" ? "已复制" : "复制 URL"}
               </button>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-xs font-medium text-[#4D6BFE]">
+            <div className="ds-code-block px-3.5 py-2.5 text-xs font-medium text-[#679efe]">
               {mcpUrl}
             </div>
           </div>
 
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs text-slate-600">
+            <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
               <span>Cursor / Windsurf / Cherry Studio 配置 JSON</span>
               <button
                 onClick={() => copyText("cursor", cursorConfig)}
-                className="inline-flex items-center gap-1 font-medium text-[#4D6BFE] hover:underline"
+                className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
               >
                 {copiedId === "cursor" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copiedId === "cursor" ? "已复制" : "复制 JSON"}
               </button>
             </div>
-            <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-xs text-emerald-300">
+            <pre className="ds-code-block overflow-x-auto p-3.5 text-xs text-[#4ed17e]">
               {cursorConfig}
             </pre>
           </div>
 
           <div className="grid gap-3 md:grid-cols-2">
             <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-slate-600">
+              <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
                 <span className="inline-flex items-center gap-1">
-                  <Terminal className="h-3.5 w-3.5 text-slate-400" /> 本地 stdio 模式（免鉴权本地开发）
+                  <Terminal className="h-3.5 w-3.5 text-[#81858c]" /> 本地 stdio 模式
                 </span>
                 <button
                   onClick={() => copyText("stdio", stdioConfig)}
-                  className="text-xs font-medium text-[#4D6BFE] hover:underline"
+                  className="text-xs font-medium text-[#679efe] hover:underline"
                 >
                   {copiedId === "stdio" ? "已复制" : "复制"}
                 </button>
               </div>
-              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-900 p-2.5 font-mono text-[11px] text-slate-200">
+              <pre className="ds-code-block overflow-x-auto p-3 text-[11px] text-[#cfd3d6]">
                 {stdioConfig}
               </pre>
             </div>
             <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-slate-600">
+              <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
                 <span>命令行 cURL 鉴权握手示例</span>
                 <button
                   onClick={() => copyText("curl", curlCmd)}
-                  className="text-xs font-medium text-[#4D6BFE] hover:underline"
+                  className="text-xs font-medium text-[#679efe] hover:underline"
                 >
                   {copiedId === "curl" ? "已复制" : "复制"}
                 </button>
               </div>
-              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-900 p-2.5 font-mono text-[10px] leading-relaxed text-amber-200">
+              <pre className="ds-code-block overflow-x-auto p-3 text-[10px] leading-relaxed text-[#f7ad31]">
                 {curlCmd}
               </pre>
             </div>

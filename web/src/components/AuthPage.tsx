@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowRight, KeyRound, Lock, Mail, ShieldCheck, Sparkles, User } from "lucide-react";
+import { ArrowRight, KeyRound, Lock, Mail, ShieldCheck, User } from "lucide-react";
 import { apiFetch, setAuthToken } from "../lib/api";
 import type { PublicUser } from "../types";
 
@@ -33,23 +33,29 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
     setSubmitting(true);
     try {
       if (mode === "login") {
-        const res = await apiFetch<{ ok: boolean; token: string; user: PublicUser }>("/api/auth/login", {
-          method: "POST",
-          body: JSON.stringify({ account: account.trim(), password })
-        });
+        const res = await apiFetch<{ ok: boolean; token: string; user: PublicUser }>(
+          "/api/auth/login",
+          {
+            method: "POST",
+            body: JSON.stringify({ account: account.trim(), password })
+          }
+        );
         setAuthToken(res.token);
         onAuthenticated(res.user);
       } else {
-        const res = await apiFetch<{ ok: boolean; token: string; user: PublicUser }>("/api/auth/register", {
-          method: "POST",
-          body: JSON.stringify({
-            username: account.trim(),
-            email: email.trim() || undefined,
-            displayName: displayName.trim() || undefined,
-            password,
-            inviteCode: inviteCode.trim() || undefined
-          })
-        });
+        const res = await apiFetch<{ ok: boolean; token: string; user: PublicUser }>(
+          "/api/auth/register",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              username: account.trim(),
+              email: email.trim() || undefined,
+              displayName: displayName.trim() || undefined,
+              password,
+              inviteCode: inviteCode.trim() || undefined
+            })
+          }
+        );
         setAuthToken(res.token);
         onAuthenticated(res.user);
       }
@@ -61,32 +67,32 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#F7F8FA] px-4 py-10">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[#151517] px-4 py-10 text-[#f9fafb]">
+      {/* DeepSeek Dark Wordmark Header */}
       <div className="mb-8 flex flex-col items-center text-center">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#4D6BFE] text-white shadow-lg shadow-[#4D6BFE]/25">
-          <Sparkles className="h-6 w-6" />
+        <div className="flex items-center gap-2">
+          <span className="text-[28px] font-bold tracking-tight text-[#f9fafb]">litemcp</span>
+          <span className="rounded-[5px] bg-[#f9fafb] px-2 py-0.5 text-[11px] font-bold text-[#0f1115]">
+            开放平台
+          </span>
         </div>
-        <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-900">
-          LiteMCP-Router 开放平台
-        </h1>
-        <p className="mt-1.5 text-sm text-slate-500">
-          双栈语义 MCP 路由网关 · 多租户自定义工具托管与 API 按量计费平台
+        <p className="mt-2.5 text-[13px] text-[#adb2b8]">
+          双栈语义 MCP 路由网关 · 多租户 Profile 工具托管与订阅计费平台
         </p>
       </div>
 
-      <div className="ds-card w-full max-w-md rounded-2xl p-7">
-        {/* Tabs */}
-        <div className="mb-6 grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-sm font-medium">
+      {/* DeepSeek Dark Auth Card (.ds-modal styling) */}
+      <div className="ds-modal w-full max-w-[440px] p-7">
+        {/* Segmented Mode Tabs */}
+        <div className="ds-segmented mb-6 grid w-full grid-cols-2 !p-1">
           <button
             type="button"
             onClick={() => {
               setMode("login");
               setError(null);
             }}
-            className={`rounded-lg py-2 transition ${
-              mode === "login"
-                ? "bg-white text-[#4D6BFE] shadow-sm"
-                : "text-slate-500 hover:text-slate-700"
+            className={`ds-segmented-btn !py-2 !text-[13px] ${
+              mode === "login" ? "ds-segmented-btn--active" : ""
             }`}
           >
             账号登录
@@ -97,10 +103,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
               setMode("register");
               setError(null);
             }}
-            className={`rounded-lg py-2 transition ${
-              mode === "register"
-                ? "bg-white text-[#4D6BFE] shadow-sm"
-                : "text-slate-500 hover:text-slate-700"
+            className={`ds-segmented-btn !py-2 !text-[13px] ${
+              mode === "register" ? "ds-segmented-btn--active" : ""
             }`}
           >
             注册新账号
@@ -109,18 +113,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-700">
+            <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
               {mode === "login" ? "用户名或邮箱" : "用户名（3~32 位字母/数字/下划线）"}
             </label>
             <div className="relative">
-              <User className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <User className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#81858c]" />
               <input
                 type="text"
                 required
                 value={account}
                 onChange={(e) => setAccount(e.target.value)}
                 placeholder={mode === "login" ? "输入用户名或邮箱" : "例如：alice_dev"}
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
+                className="ds-input !bg-[#1b1b1c] py-2.5 pl-10 pr-3.5 text-sm"
               />
             </div>
           </div>
@@ -129,25 +133,29 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-700">昵称（可选）</label>
+                  <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
+                    昵称（可选）
+                  </label>
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="队员姓名"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
+                    className="ds-input !bg-[#1b1b1c] px-3.5 py-2.5 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-700">邮箱（可选）</label>
+                  <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
+                    邮箱（可选）
+                  </label>
                   <div className="relative">
-                    <Mail className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                    <Mail className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-[#81858c]" />
                     <input
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="name@company.cn"
-                      className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
+                      className="ds-input !bg-[#1b1b1c] py-2.5 pl-9 pr-3 text-sm"
                     />
                   </div>
                 </div>
@@ -155,16 +163,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
 
               {inviteRequired && (
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-700">团队测试邀请码</label>
+                  <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">
+                    团队测试邀请码
+                  </label>
                   <div className="relative">
-                    <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                    <KeyRound className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#81858c]" />
                     <input
                       type="text"
                       required
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value)}
                       placeholder="请联系管理员获取邀请码"
-                      className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
+                      className="ds-input !bg-[#1b1b1c] py-2.5 pl-10 pr-3.5 text-sm"
                     />
                   </div>
                 </div>
@@ -173,9 +183,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
           )}
 
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-700">密码</label>
+            <label className="mb-1.5 block text-xs font-medium text-[#cfd3d6]">密码</label>
             <div className="relative">
-              <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Lock className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#81858c]" />
               <input
                 type="password"
                 required
@@ -183,41 +193,44 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthenticated }) => {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="至少 6 位字符"
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#4D6BFE] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/15"
+                className="ds-input !bg-[#1b1b1c] py-2.5 pl-10 pr-3.5 text-sm"
               />
             </div>
           </div>
 
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
-              {error}
-            </div>
+            <div className="ds-tag-error rounded-xl px-3.5 py-2.5 text-xs">{error}</div>
           )}
 
+          {/* DeepSeek Dark Auth Primary Button (42px height, 4096px pill, inverted white) */}
           <button
             type="submit"
             disabled={submitting}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#4D6BFE] py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#3B57E8] disabled:opacity-50"
+            className="ds-btn-primary !h-[42px] w-full !text-sm"
           >
-            {submitting ? "处理中…" : mode === "login" ? "登录控制台" : "注册并领取 ¥20.00 体验金"}
+            {submitting
+              ? "处理中…"
+              : mode === "login"
+                ? "登录控制台"
+                : "注册并领取 ¥20.00 体验金"}
             <ArrowRight className="h-4 w-4" />
           </button>
         </form>
 
-        <div className="mt-5 rounded-xl bg-[#EEF2FF]/70 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
-          <div className="flex items-center gap-1.5 font-medium text-[#4D6BFE]">
+        <div className="mt-5 rounded-xl bg-[#232324] px-3.5 py-3 text-xs leading-relaxed text-[#adb2b8]">
+          <div className="flex items-center gap-1.5 font-medium text-[#679efe]">
             <ShieldCheck className="h-4 w-4" />
-            多租户数据隔离 & Bearer Token 鉴权计费
+            多租户 Profile 隔离 & Bearer Token 鉴权
           </div>
           <p className="mt-1">
-            每个账号拥有独立 API Key、用量统计与余额账本；外部 MCP 客户端调用{" "}
-            <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-[#4D6BFE]">/mcp</code>{" "}
-            需携带 <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">Authorization: Bearer sk-lmcp-...</code>。
+            每个账号拥有独立 API Key、用量统计与 MCP 托管空间；外部客户端连接{" "}
+            <code className="ds-inline-code">/mcp</code> 需携带{" "}
+            <code className="ds-inline-code">Authorization: Bearer sk-lmcp-...</code>。
           </p>
         </div>
       </div>
 
-      <p className="mt-6 text-xs text-slate-400">
+      <p className="mt-6 text-xs text-[#81858c]">
         LiteMCP-Router · 多租户 MCP 语义路由与工具托管开放平台
       </p>
     </div>
