@@ -257,7 +257,7 @@ export default function App() {
               }`}
             />
             <span className="truncate">
-              {sseConnected ? "实时计费流在线" : "正在连接遥测…"}
+              {sseConnected ? "实时遥测流在线" : "正在连接遥测…"}
             </span>
             {overview && (
               <span className="ml-auto text-[12px] text-[#adb2b8] tabular-nums">

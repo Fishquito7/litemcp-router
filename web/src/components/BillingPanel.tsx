@@ -157,13 +157,13 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
             <div className="rounded-xl bg-[#233c2c] px-4 py-3 text-right">
               <div className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4ed17e]">
                 <Sparkles className="h-3.5 w-3.5" />
-                路由已为您省下 LLM 成本
+                累计已压缩 Token
               </div>
               <div className="mt-1 text-[20px] font-semibold tabular-nums text-[#f9fafb]">
-                ¥{liveUser.totalSavedYuan.toFixed(4)}
+                {liveUser.totalSavedTokens.toLocaleString()}
               </div>
-              <div className="text-[11px] text-[#4ed17e]/90">
-                共压缩 {liveUser.totalSavedTokens.toLocaleString()} Tokens
+              <div className="text-[11px] text-[#4ed17e]/90 tabular-nums">
+                累计路由调用 {liveUser.totalRequests.toLocaleString()} 次
               </div>
             </div>
           </div>
@@ -415,7 +415,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
         </div>
       </div>
 
-      {/* 20-Turn KV-Cache Cost Comparison Model */}
+      {/* Token Compression Metrics & Live SSE Telemetry Stream */}
       <TokenLedgerPanel tokens={tokens} events={events} />
     </div>
   );
