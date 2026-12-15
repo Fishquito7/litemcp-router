@@ -1,0 +1,16 @@
+{
+  "baseModel": "Xenova/multilingual-e5-small",
+  "variant": "multilingual-e5-small-zh-en-q8",
+  "label": "e5-small-zh-en (q8)",
+  "pooling": "mean",
+  "normalize": true,
+  "queryPrefix": "query: ",
+  "documentPrefix": "passage: ",
+  "dimension": 384,
+  "originalVocabSize": 250002,
+  "prunedVocabSize": 50589,
+  "onnxSizeMb": 39.79,
+  "tokenizerSizeMb": 1.88,
+  "vecNoiseFloor": 0.848,
+  "vecCeiling": 0.92
+}

@@ -6,7 +6,7 @@ data/
 *.log
 .DS_Store
 Thumbs.db
-models/opc-router-embed-q8/
+# Keep pruned local bilingual model (models/opc-router-embed-q8/, ~41MB) in repo for turnkey Linux deploy
 models/.cache/
 training/data/
 training/output/

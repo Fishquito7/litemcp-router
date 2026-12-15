@@ -15,6 +15,8 @@ module.exports = {
         NODE_ENV: "production",
         PORT: 3088,
         HOST: "127.0.0.1",
+        DEMO_LOCK_UPLOAD: "true",
+        PAYLOAD_MAX_TOKENS: 2048,
         HF_ENDPOINT: "https://hf-mirror.com",
         PUBLIC_BASE_URL: "https://mcp.your-opc-domain.cn",
         ADMIN_USERNAME: "admin",

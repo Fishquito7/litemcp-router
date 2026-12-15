@@ -116,7 +116,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </h1>
 
             <p className="mx-auto mt-6 max-w-[680px] text-[16px] leading-[1.75] text-[#adb2b8] sm:text-[17px]">
-              给 Cursor、Claude、Cherry Studio 等 AI 助手接入大量 MCP 工具时，传统方式每聊一句都要重复发送全部“工具说明书”——账单飙升、响应变慢，还容易选错工具。
+              给 AI 助手接入大量 MCP 工具时，传统方式每聊一句都要重复发送全部“工具说明书”——账单飙升、响应变慢，还容易选错工具。
               <strong className="font-medium text-[#f9fafb]"> LiteMCP-Router </strong>
               帮你统一托管所有工具，按需只把最相关的那几个精简后交给 AI，把工具侧 Token 消耗压低{" "}
               <strong className="font-medium text-[#4ed17e]">90% 以上</strong>。
@@ -455,7 +455,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   填入 AI 客户端自动省 Token
                 </h3>
                 <p className="mt-2 text-[14px] leading-relaxed text-[#adb2b8]">
-                  将统一网关地址与密钥配置到 Cursor、Claude、Cherry Studio 等客户端，像平时一样对话即可实时看到压缩成果。
+                  将统一网关地址与密钥配置到 AI 助手，像平时一样对话即可实时看到压缩成果。
                 </p>
               </div>
             </div>
