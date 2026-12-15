@@ -145,12 +145,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="mt-16 grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="ds-card px-6 py-5">
               <div className="text-[13px] text-[#adb2b8]">首轮 MCP 工具说明 Token 压减</div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-[34px] font-semibold tracking-tight text-[#4ed17e] tabular-nums">
-                  ≈ 600
+              <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="text-[32px] font-semibold tracking-tight text-[#4ed17e] tabular-nums">
+                  压缩 90%+
                 </span>
-                <span className="text-[18px] font-semibold text-[#4ed17e]">Token</span>
-                <span className="text-[13px] text-[#81858c]">恒定封顶</span>
+                <span className="text-[13px] text-[#81858c] tabular-nums">
+                  封顶约 600 Token
+                </span>
               </div>
               <p className="mt-2 text-[13px] leading-relaxed text-[#adb2b8]">
                 无论挂载几十还是上百个 MCP 工具，都不再全量塞进对话，首轮恒定压缩在约 600 Token，挂得越多省得越多。
