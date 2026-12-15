@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Copy, KeyRound, Plug, Terminal, X } from "lucide-react";
+import { Check, Copy, KeyRound, Plug, X } from "lucide-react";
 
 interface JudgeConnectModalProps {
   open: boolean;
@@ -15,39 +15,32 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
   onGoToApiKeys
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [configMode, setConfigMode] = useState<"full" | "append">("full");
 
   if (!open) return null;
 
   const origin = typeof window !== "undefined" ? window.location.origin : publicBaseUrl;
   const mcpUrl = `${origin}/mcp`;
 
-  const cursorConfig = JSON.stringify(
+  const entryObj = {
+    url: mcpUrl,
+    headers: {
+      Authorization: "Bearer sk-lmcp-YOUR_API_KEY_HERE"
+    }
+  };
+
+  const fullMcpConfig = JSON.stringify(
     {
       mcpServers: {
-        "litemcp-router": {
-          url: mcpUrl,
-          headers: {
-            Authorization: "Bearer sk-lmcp-YOUR_API_KEY_HERE"
-          }
-        }
+        "litemcp-router": entryObj
       }
     },
     null,
     2
   );
 
-  const stdioConfig = JSON.stringify(
-    {
-      mcpServers: {
-        "litemcp-router-local": {
-          command: "node",
-          args: ["dist/cli.js", "--stdio"]
-        }
-      }
-    },
-    null,
-    2
-  );
+  const appendMcpSnippet = `"litemcp-router": ${JSON.stringify(entryObj, null, 2)}`;
+  const activeMcpConfig = configMode === "full" ? fullMcpConfig : appendMcpSnippet;
 
   const curlCmd = `curl -X POST "${mcpUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "Accept: application/json, text/event-stream" \\\n  -H "Authorization: Bearer sk-lmcp-YOUR_API_KEY_HERE" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl-probe","version":"1.0"}}}'`;
 
@@ -114,52 +107,66 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
           </div>
 
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
-              <span>Cursor / Windsurf / Cherry Studio 配置 JSON</span>
-              <button
-                onClick={() => copyText("cursor", cursorConfig)}
-                className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
-              >
-                {copiedId === "cursor" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedId === "cursor" ? "已复制" : "复制 JSON"}
-              </button>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#adb2b8]">
+              <span className="font-medium text-[#cfd3d6]">AI 助手通用 MCP 配置 JSON</span>
+              <div className="flex items-center gap-2.5">
+                <div className="ds-segmented !p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfigMode("full")}
+                    className={`ds-segmented-btn !px-2.5 !py-1 !text-[11px] ${
+                      configMode === "full" ? "ds-segmented-btn--active" : ""
+                    }`}
+                  >
+                    首次配置（完整 JSON）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfigMode("append")}
+                    className={`ds-segmented-btn !px-2.5 !py-1 !text-[11px] ${
+                      configMode === "append" ? "ds-segmented-btn--active" : ""
+                    }`}
+                  >
+                    已有其他 MCP（追加片段）
+                  </button>
+                </div>
+                <button
+                  onClick={() => copyText("mcp_cfg", activeMcpConfig)}
+                  className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
+                >
+                  {copiedId === "mcp_cfg" ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedId === "mcp_cfg" ? "已复制" : configMode === "full" ? "复制完整 JSON" : "复制追加片段"}
+                </button>
+              </div>
             </div>
             <pre className="ds-code-block overflow-x-auto p-3.5 text-[12.5px] leading-relaxed text-[#4ed17e]">
-              {cursorConfig}
+              {activeMcpConfig}
             </pre>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-[#81858c]">
+              {configMode === "full"
+                ? "配置文件为空时可直接整段粘贴；若你的 AI 助手已配置其他 MCP，请切换至「已有其他 MCP（追加片段）」避免覆盖原有配置。"
+                : "请将上方片段粘贴到你现有 \"mcpServers\": { ... } 花括号内（与前一项用英文逗号隔开），不会覆盖你原有的其他 MCP。"}
+            </p>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2">
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
-                <span className="inline-flex items-center gap-1">
-                  <Terminal className="h-3.5 w-3.5 text-[#81858c]" /> 本地 stdio 模式
-                </span>
-                <button
-                  onClick={() => copyText("stdio", stdioConfig)}
-                  className="text-xs font-medium text-[#679efe] hover:underline"
-                >
-                  {copiedId === "stdio" ? "已复制" : "复制"}
-                </button>
-              </div>
-              <pre className="ds-code-block overflow-x-auto p-3 text-[12px] leading-relaxed text-[#cfd3d6]">
-                {stdioConfig}
-              </pre>
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
+              <span>命令行 cURL 鉴权握手示例</span>
+              <button
+                onClick={() => copyText("curl", curlCmd)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#679efe] hover:underline"
+              >
+                {copiedId === "curl" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedId === "curl" ? "已复制" : "复制 cURL"}
+              </button>
             </div>
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
-                <span>命令行 cURL 鉴权握手示例</span>
-                <button
-                  onClick={() => copyText("curl", curlCmd)}
-                  className="text-xs font-medium text-[#679efe] hover:underline"
-                >
-                  {copiedId === "curl" ? "已复制" : "复制"}
-                </button>
-              </div>
-              <pre className="ds-code-block overflow-x-auto p-3 text-[11.5px] leading-relaxed text-[#f7ad31]">
-                {curlCmd}
-              </pre>
-            </div>
+            <pre className="ds-code-block overflow-x-auto p-3.5 text-[11.5px] leading-relaxed text-[#f7ad31]">
+              {curlCmd}
+            </pre>
           </div>
         </div>
       </div>

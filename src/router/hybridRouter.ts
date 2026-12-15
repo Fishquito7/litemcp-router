@@ -6,6 +6,7 @@ import {
 } from "../optimizer/tokenLedger.js";
 import type { SchemaDistiller } from "../optimizer/schemaDistiller.js";
 import type { SouthboundProcessPool } from "../pool/processPool.js";
+import { SANDBOX_TOOL_TEST_NOTICE } from "../pool/opcSandboxCatalog.js";
 import type {
   OpcDomain,
   RouteCandidate,
@@ -191,11 +192,12 @@ function buildToolIndexText(t: ToolDefinition): string {
   const reqParams = (t.inputSchema.required ?? []).join(", ");
   const paramKeys = Object.keys(t.inputSchema.properties ?? {}).slice(0, 6).join(", ");
   const tags = t.tagsZh.join(" / ");
+  const cleanDescription = t.description.replace(SANDBOX_TOOL_TEST_NOTICE, "").trim();
   if (t.isCustom) {
     const cleanName = humanizeIdentifier(t.originalName);
-    return `${t.domainZh} | ${t.toolId} | ${cleanName} | ${tags} | ${t.description} | params: ${reqParams || paramKeys}`;
+    return `${t.domainZh} | ${t.toolId} | ${cleanName} | ${tags} | ${cleanDescription} | params: ${reqParams || paramKeys}`;
   }
-  return `${t.domainZh} | ${t.toolId} | ${t.summaryZh} | ${tags} | ${t.description} | params: ${reqParams || paramKeys}`;
+  return `${t.domainZh} | ${t.toolId} | ${t.summaryZh} | ${tags} | ${cleanDescription} | params: ${reqParams || paramKeys}`;
 }
 
 export class HybridSemanticRouter {

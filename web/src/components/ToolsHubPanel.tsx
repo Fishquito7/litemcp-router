@@ -220,6 +220,264 @@ function rowsToRecord(rows: KvRow[]): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+interface ParsedJsonMcpCandidate {
+  key: string;
+  name: string;
+  slug: string;
+  slugConflict: boolean;
+  reservedSlugAdjusted: boolean;
+  duplicateWarning: string | null;
+  kind: "http" | "stdio" | "invalid";
+  skipReason?: string;
+  disabledInJson?: boolean;
+  form?: ServerFormState;
+  selected: boolean;
+  importState: "idle" | "importing" | "success" | "warn" | "error";
+  importMessage?: string;
+}
+
+const RESERVED_BUILTIN_SLUGS = new Set([
+  "shop",
+  "live",
+  "feishu",
+  "finance",
+  "github",
+  "pg",
+  "cloud",
+  "sentry",
+  "mes",
+  "iot",
+  "vision",
+  "farm",
+  "agri",
+  "culture",
+  "ticket",
+  "xhs",
+  "video",
+  "copyright",
+  "echo"
+]);
+
+function normalizeSlugCandidate(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+}
+
+function normalizeUrlForCompare(raw: string): string {
+  return raw.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function stripMarkdownCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json|jsonc)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function extractRawMcpEntries(parsed: unknown): Array<[string, Record<string, unknown>]> {
+  if (Array.isArray(parsed)) {
+    const out: Array<[string, Record<string, unknown>]> = [];
+    parsed.forEach((item, idx) => {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const obj = item as Record<string, unknown>;
+        const name =
+          typeof obj.name === "string" && obj.name.trim()
+            ? obj.name.trim()
+            : typeof obj.id === "string" && obj.id.trim()
+              ? obj.id.trim()
+              : `mcp_${idx + 1}`;
+        out.push([name, obj]);
+      }
+    });
+    return out;
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    return [];
+  }
+
+  const root = parsed as Record<string, unknown>;
+
+  // Standard mcpServers (Cursor / Claude / Cherry Studio / Antigravity) or VS Code `servers`
+  const container =
+    root.mcpServers && typeof root.mcpServers === "object" && !Array.isArray(root.mcpServers)
+      ? (root.mcpServers as Record<string, unknown>)
+      : root.servers && typeof root.servers === "object" && !Array.isArray(root.servers)
+        ? (root.servers as Record<string, unknown>)
+        : null;
+
+  if (container) {
+    return Object.entries(container)
+      .filter(([, v]) => v && typeof v === "object" && !Array.isArray(v))
+      .map(([k, v]) => [k, v as Record<string, unknown>]);
+  }
+
+  // Direct single-server JSON object without outer wrapper
+  const directKeys = ["url", "serverUrl", "httpUrl", "endpoint", "baseUrl", "command"];
+  if (directKeys.some((k) => typeof root[k] === "string" && String(root[k]).trim().length > 0)) {
+    const name =
+      typeof root.name === "string" && root.name.trim() ? root.name.trim() : "custom_mcp";
+    return [[name, root]];
+  }
+
+  // Bare map of { "service-a": { ... }, "service-b": { ... } }
+  return Object.entries(root)
+    .filter(([, v]) => v && typeof v === "object" && !Array.isArray(v))
+    .map(([k, v]) => [k, v as Record<string, unknown>]);
+}
+
+function parseMcpJsonCandidates(
+  rawText: string,
+  existingServers: PublicCustomMcpServer[]
+): ParsedJsonMcpCandidate[] {
+  const cleaned = stripMarkdownCodeFence(rawText);
+  if (!cleaned) {
+    throw new Error("请先粘贴 MCP JSON 配置内容");
+  }
+  const parsed = JSON.parse(cleaned) as unknown;
+  const rawEntries = extractRawMcpEntries(parsed);
+  if (rawEntries.length === 0) {
+    throw new Error(
+      "未识别到任何 MCP 服务对象，请粘贴包含 mcpServers（或 servers / url 字段）的标准 JSON"
+    );
+  }
+
+  const existingBySlug = new Map(existingServers.map((s) => [s.slug.toLowerCase(), s]));
+  const existingByUrl = new Map(
+    existingServers
+      .filter((s) => s.transport === "http" && s.url)
+      .map((s) => [normalizeUrlForCompare(s.url!), s])
+  );
+  const seenSlugsInBatch = new Set<string>();
+
+  return rawEntries.map(([rawKeyName, cfg], index) => {
+    const displayName =
+      (typeof cfg.name === "string" && cfg.name.trim()) || rawKeyName.trim() || `custom_mcp_${index + 1}`;
+    const rawUrlCandidate = [cfg.url, cfg.serverUrl, cfg.httpUrl, cfg.endpoint, cfg.baseUrl].find(
+      (v) => typeof v === "string" && v.trim().length > 0
+    );
+
+    if (!rawUrlCandidate || typeof rawUrlCandidate !== "string") {
+      const isStdio = typeof cfg.command === "string" || Array.isArray(cfg.args);
+      return {
+        key: `cand_${index}_${rawKeyName}`,
+        name: displayName,
+        slug: normalizeSlugCandidate(rawKeyName || displayName),
+        slugConflict: false,
+        reservedSlugAdjusted: false,
+        duplicateWarning: null,
+        kind: isStdio ? "stdio" : "invalid",
+        skipReason: isStdio
+          ? "本地 stdio 命令配置（此处仅支持远程 HTTP / SSE；stdio 包请走 Profile 上传托管）"
+          : "缺少有效的 url 字段（未检测到远程 HTTP / SSE 端点）",
+        selected: false,
+        importState: "idle"
+      };
+    }
+
+    const cleanUrl = stripQuotes(rawUrlCandidate);
+    try {
+      const parsedUrl = new URL(cleanUrl);
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new Error("仅支持 http:// 或 https:// 协议");
+      }
+    } catch {
+      return {
+        key: `cand_${index}_${rawKeyName}`,
+        name: displayName,
+        slug: normalizeSlugCandidate(rawKeyName || displayName),
+        slugConflict: false,
+        reservedSlugAdjusted: false,
+        duplicateWarning: null,
+        kind: "invalid",
+        skipReason: `端点 URL 格式无效：${cleanUrl}`,
+        selected: false,
+        importState: "idle"
+      };
+    }
+
+    let slug = normalizeSlugCandidate(rawKeyName || displayName);
+    let reservedSlugAdjusted = false;
+    if (slug && RESERVED_BUILTIN_SLUGS.has(slug)) {
+      slug = `my_${slug}`.slice(0, 32);
+      reservedSlugAdjusted = true;
+    }
+    if (slug) {
+      let dedup = slug;
+      let suffix = 2;
+      while (seenSlugsInBatch.has(dedup)) {
+        dedup = `${slug.slice(0, 28)}_${suffix}`;
+        suffix += 1;
+      }
+      slug = dedup;
+      seenSlugsInBatch.add(slug);
+    }
+
+    const next = createEmptyForm("http");
+    next.name = displayName.slice(0, 64);
+    next.slug = slug;
+    next.url = cleanUrl;
+    if (typeof cfg.description === "string" && cfg.description.trim()) {
+      next.description = cfg.description.trim();
+    }
+    const rawTransport = String(cfg.transport ?? cfg.type ?? "").toLowerCase();
+    if (rawTransport === "sse") {
+      next.httpProtocol = "sse";
+    }
+
+    const headersSource =
+      cfg.headers && typeof cfg.headers === "object" && !Array.isArray(cfg.headers)
+        ? (cfg.headers as Record<string, unknown>)
+        : cfg.requestInit &&
+            typeof cfg.requestInit === "object" &&
+            !Array.isArray(cfg.requestInit) &&
+            (cfg.requestInit as Record<string, unknown>).headers &&
+            typeof (cfg.requestInit as Record<string, unknown>).headers === "object"
+          ? ((cfg.requestInit as Record<string, unknown>).headers as Record<string, unknown>)
+          : {};
+
+    const remainingHeaders: KvRow[] = [];
+    for (const [hk, hv] of Object.entries(headersSource)) {
+      const strVal = String(hv ?? "");
+      if (hk.toLowerCase() === "authorization" && /^bearer\s+/i.test(strVal)) {
+        next.authType = "bearer";
+        next.bearerToken = strVal.replace(/^bearer\s+/i, "").trim();
+        next.bearerHeaderName = hk;
+        next.bearerPrefix = "Bearer";
+      } else if (hk.trim()) {
+        remainingHeaders.push({ key: hk, value: strVal });
+      }
+    }
+    next.headerRows = remainingHeaders;
+
+    const disabledInJson = cfg.disabled === true || cfg.enabled === false;
+    const sameUrlServer = existingByUrl.get(normalizeUrlForCompare(cleanUrl));
+    const sameSlugServer = slug ? existingBySlug.get(slug.toLowerCase()) : undefined;
+    const duplicateWarning = sameUrlServer
+      ? `已挂载同地址服务「${sameUrlServer.name}」`
+      : sameSlugServer
+        ? `已存在同前缀「${sameSlugServer.slug}」（批量导入将自动生成唯一前缀）`
+        : null;
+
+    return {
+      key: `cand_${index}_${rawKeyName}`,
+      name: next.name,
+      slug,
+      slugConflict: Boolean(sameSlugServer),
+      reservedSlugAdjusted,
+      duplicateWarning,
+      kind: "http",
+      disabledInJson,
+      form: next,
+      selected: !disabledInJson && !sameUrlServer,
+      importState: "idle"
+    };
+  });
+}
+
 function openOAuthLoadingPopup(): Window | null {
   if (typeof window === "undefined") return null;
   const popup = window.open("about:blank", "litemcp_oauth_popup", "width=580,height=720");
@@ -297,6 +555,15 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const [editingServer, setEditingServer] = useState<PublicCustomMcpServer | null>(null);
   const [form, setForm] = useState<ServerFormState>(() => createEmptyForm("http"));
   const [jsonImportText, setJsonImportText] = useState("");
+  const [parsedJsonCandidates, setParsedJsonCandidates] = useState<ParsedJsonMcpCandidate[]>([]);
+  const [jsonParseDirty, setJsonParseDirty] = useState(false);
+  const [jsonBatchAutoSync, setJsonBatchAutoSync] = useState(true);
+  const [batchImporting, setBatchImporting] = useState(false);
+  const [batchSummary, setBatchSummary] = useState<{
+    tone: "success" | "warn" | "error";
+    text: string;
+  } | null>(null);
+  const [formImportHint, setFormImportHint] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -551,6 +818,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const openCreateModal = () => {
     setEditingServer(null);
     setFormError(null);
+    setFormImportHint(null);
+    setJsonImportText("");
+    setParsedJsonCandidates([]);
+    setJsonParseDirty(false);
+    setBatchSummary(null);
+    setBatchImporting(false);
+    setJsonBatchAutoSync(true);
     setModalTab("form");
     setShowOAuthAdvanced(false);
     setForm(createEmptyForm("http"));
@@ -560,6 +834,9 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const openEditModal = (srv: PublicCustomMcpServer) => {
     setEditingServer(srv);
     setFormError(null);
+    setFormImportHint(null);
+    setParsedJsonCandidates([]);
+    setBatchSummary(null);
     setModalTab("form");
     setForm(formFromExisting(srv));
     setShowOAuthAdvanced(
@@ -570,76 +847,233 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     setModalOpen(true);
   };
 
+  const handleFillCandidateToForm = (candidate: ParsedJsonMcpCandidate, totalCount: number) => {
+    if (!candidate.form) return;
+    setFormError(null);
+    setForm({ ...candidate.form });
+    setFormImportHint(
+      totalCount > 1
+        ? `已将「${candidate.name}」填入表单（共检测到 ${totalCount} 个服务；可切换回「从 MCP JSON 导入」继续选择或批量导入其余服务）。`
+        : `已从 MCP JSON 解析服务「${candidate.name}」，核对配置后点击下方「确认添加」即可。`
+    );
+    setModalTab("form");
+  };
+
   const handleParseJsonImport = () => {
     setFormError(null);
+    setBatchSummary(null);
     try {
-      const parsed = JSON.parse(jsonImportText) as Record<string, unknown>;
-      let keyName = "custom_mcp";
-      let cfg: Record<string, unknown> | null = null;
+      const candidates = parseMcpJsonCandidates(jsonImportText, customServers);
+      setJsonParseDirty(false);
 
-      if (parsed.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers)) {
-        const entries = Object.entries(parsed.mcpServers as Record<string, Record<string, unknown>>).filter(
-          ([, v]) => v && typeof v === "object" && !Array.isArray(v)
-        );
-        if (entries.length > 0) {
-          [keyName, cfg] = entries[0];
-        }
-      } else if (typeof parsed.command === "string" || typeof parsed.url === "string") {
-        // Direct single-server JSON object without outer `mcpServers` wrapper
-        keyName = typeof parsed.name === "string" ? parsed.name : "custom_mcp";
-        cfg = parsed;
-      } else {
-        const entries = Object.entries(parsed).filter(
-          ([, v]) => v && typeof v === "object" && !Array.isArray(v)
-        );
-        if (entries.length > 0) {
-          keyName = entries[0][0];
-          cfg = entries[0][1] as Record<string, unknown>;
-        }
+      const validHttp = candidates.filter((c) => c.kind === "http");
+      if (candidates.length === 1 && validHttp.length === 1) {
+        setParsedJsonCandidates(candidates);
+        handleFillCandidateToForm(validHttp[0], 1);
+        return;
       }
 
-      if (!cfg) {
-        throw new Error("未找到有效的远程 HTTP MCP 对象，请粘贴包含 url 字段的 mcpServers JSON");
+      if (candidates.length === 1 && validHttp.length === 0) {
+        setParsedJsonCandidates([]);
+        throw new Error(candidates[0].skipReason || "未找到有效的远程 HTTP MCP 对象");
       }
 
-      const isHttp = typeof cfg.url === "string" && cfg.url.trim().length > 0;
-      if (!isHttp) {
-        throw new Error(
-          "检测到该 JSON 为本地 stdio 命令配置；此处仅支持远程 HTTP / SSE MCP。如需托管自有 stdio MCP，请点击「上传 MCP 包」上传压缩包或脚本到个人 Profile 沙箱。"
+      // Multiple services detected (or mixed HTTP + skipped stdio/invalid): show interactive review & batch import list
+      setParsedJsonCandidates(candidates);
+      if (validHttp.length === 0) {
+        setFormError(
+          `共解析到 ${candidates.length} 个配置项，但均不是可导入的远程 HTTP / SSE MCP，请查看下方逐项原因。`
         );
       }
-
-      const next = createEmptyForm("http");
-      next.name = keyName;
-      next.slug = keyName
-        .toLowerCase()
-        .replace(/[^a-z0-9_]+/g, "_")
-        .replace(/^_+|_+$/g, "");
-      next.url = stripQuotes(String(cfg.url));
-      if (cfg.transport === "sse" || cfg.type === "sse") {
-        next.httpProtocol = "sse";
-      }
-      const rawHeaders =
-        cfg.headers && typeof cfg.headers === "object"
-          ? (cfg.headers as Record<string, string>)
-          : {};
-      const remainingHeaders: KvRow[] = [];
-      for (const [hk, hv] of Object.entries(rawHeaders)) {
-        if (hk.toLowerCase() === "authorization" && /^bearer\s+/i.test(String(hv))) {
-          next.authType = "bearer";
-          next.bearerToken = String(hv).replace(/^bearer\s+/i, "").trim();
-          next.bearerHeaderName = hk;
-          next.bearerPrefix = "Bearer";
-        } else {
-          remainingHeaders.push({ key: hk, value: String(hv) });
-        }
-      }
-      next.headerRows = remainingHeaders;
-
-      setForm(next);
-      setModalTab("form");
     } catch (err) {
+      setParsedJsonCandidates([]);
       setFormError(`JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleToggleCandidate = (key: string) => {
+    setParsedJsonCandidates((prev) =>
+      prev.map((c) => (c.key === key && c.kind === "http" ? { ...c, selected: !c.selected } : c))
+    );
+  };
+
+  const handleToggleAllCandidates = (selectAll: boolean) => {
+    setParsedJsonCandidates((prev) =>
+      prev.map((c) =>
+        c.kind === "http" && c.importState !== "success" ? { ...c, selected: selectAll } : c
+      )
+    );
+  };
+
+  const handleBatchImportSelected = async () => {
+    const targets = parsedJsonCandidates.filter(
+      (c) => c.kind === "http" && c.selected && c.form && c.importState !== "success"
+    );
+    if (targets.length === 0) {
+      setFormError("请至少勾选 1 个待导入的远程 HTTP MCP 服务");
+      return;
+    }
+
+    setFormError(null);
+    setBatchSummary(null);
+    setBatchImporting(true);
+
+    let okCount = 0;
+    let warnCount = 0;
+    let errCount = 0;
+    let totalToolsSynced = 0;
+    const importedNames: string[] = [];
+
+    for (const item of targets) {
+      const f = item.form!;
+      setParsedJsonCandidates((prev) =>
+        prev.map((c) =>
+          c.key === item.key ? { ...c, importState: "importing", importMessage: "正在创建并连接…" } : c
+        )
+      );
+
+      try {
+        const authPayload =
+          f.authType === "bearer"
+            ? {
+                type: "bearer" as const,
+                bearerToken: f.bearerToken.trim() || undefined,
+                bearerHeaderName: f.bearerHeaderName.trim() || "Authorization",
+                bearerPrefix: f.bearerPrefix.trim(),
+                bearerEnvVar: f.bearerEnvVar.trim() || "MCP_BEARER_TOKEN"
+              }
+            : { type: "none" as const };
+
+        const payload: Record<string, unknown> = {
+          name: f.name.trim(),
+          // Let backend auto-suffix when slug collides with an existing server
+          slug: item.slugConflict ? undefined : f.slug.trim() || undefined,
+          description: f.description.trim() || undefined,
+          domain: f.domain,
+          transport: "http",
+          idleTtlMs: 300_000,
+          url: f.url.trim(),
+          httpProtocol: f.httpProtocol,
+          headers: rowsToRecord(f.headerRows) ?? {},
+          auth: authPayload,
+          autoSync: jsonBatchAutoSync,
+          autoAuthorize: false
+        };
+
+        const res = await apiFetch<{
+          ok: boolean;
+          server: PublicCustomMcpServer;
+          syncOk: boolean;
+          syncError: string | null;
+          requiresProUpgrade?: boolean;
+          quotaError?: string | null;
+          oauthDetected?: boolean;
+        }>("/api/servers", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+
+        importedNames.push(res.server.name);
+
+        if (res.requiresProUpgrade) {
+          warnCount += 1;
+          setParsedJsonCandidates((prev) =>
+            prev.map((c) =>
+              c.key === item.key
+                ? {
+                    ...c,
+                    selected: false,
+                    importState: "warn",
+                    importMessage: res.quotaError || "已创建，但超出基础版 50 工具上限，请升级专业版"
+                  }
+                : c
+            )
+          );
+        } else if (res.oauthDetected) {
+          warnCount += 1;
+          setParsedJsonCandidates((prev) =>
+            prev.map((c) =>
+              c.key === item.key
+                ? {
+                    ...c,
+                    selected: false,
+                    importState: "warn",
+                    importMessage: "已创建，服务端要求 OAuth 2.1 认证（请到列表点编辑发起授权）"
+                  }
+                : c
+            )
+          );
+        } else if (jsonBatchAutoSync && !res.syncOk) {
+          warnCount += 1;
+          setParsedJsonCandidates((prev) =>
+            prev.map((c) =>
+              c.key === item.key
+                ? {
+                    ...c,
+                    selected: false,
+                    importState: "warn",
+                    importMessage: `已创建，但连接同步失败：${res.syncError || "无法连通该端点"}`
+                  }
+                : c
+            )
+          );
+        } else {
+          okCount += 1;
+          totalToolsSynced += res.server.toolCount || 0;
+          setParsedJsonCandidates((prev) =>
+            prev.map((c) =>
+              c.key === item.key
+                ? {
+                    ...c,
+                    selected: false,
+                    importState: "success",
+                    importMessage: jsonBatchAutoSync
+                      ? `已导入并同步 ${res.server.toolCount} 个工具`
+                      : "已导入（待手动同步工具）"
+                  }
+                : c
+            )
+          );
+        }
+      } catch (err) {
+        errCount += 1;
+        const msg = err instanceof Error ? err.message : String(err);
+        setParsedJsonCandidates((prev) =>
+          prev.map((c) =>
+            c.key === item.key
+              ? { ...c, importState: "error", importMessage: `导入失败：${msg}` }
+              : c
+          )
+        );
+      }
+    }
+
+    setBatchImporting(false);
+    await loadCustomServers();
+    onRefresh();
+
+    if (errCount === 0 && warnCount === 0 && okCount > 0) {
+      setNotice({
+        type: "success",
+        text: `已批量导入 ${okCount} 个 HTTP MCP 服务（${importedNames.join("、")}）${
+          jsonBatchAutoSync ? `，共同步 ${totalToolsSynced} 个工具！` : "。"
+        }`
+      });
+      setActiveSubTab("custom");
+      setModalOpen(false);
+    } else if (okCount > 0 || warnCount > 0) {
+      setBatchSummary({
+        tone: errCount > 0 ? "warn" : "warn",
+        text: `批量处理完成：完全成功 ${okCount} 个${
+          warnCount > 0 ? `，已创建但需关注 ${warnCount} 个` : ""
+        }${errCount > 0 ? `，失败 ${errCount} 个` : ""}。请查看下方逐项状态。`
+      });
+      setActiveSubTab("custom");
+    } else {
+      setBatchSummary({
+        tone: "error",
+        text: `本次批量导入全部失败（${errCount} 个），请根据下方错误原因修正配置或点击「填入表单」逐个调整。`
+      });
     }
   };
 
@@ -2097,6 +2531,18 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       {/* ================================================================= */}
       {activeSubTab === "builtin" && (
         <div className="space-y-4">
+          <div className="rounded-2xl border border-[#60b3fe]/25 bg-[#1b2433]/65 px-4 py-3 text-xs leading-relaxed text-[#cfd3d6]">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#60b3fe]" />
+              <div>
+                <span className="font-semibold text-[#f9fafb]">内置演示工具说明：</span>
+                以下演示工具仅用于语义路由检索与 Token 压缩效果体验，
+                <strong className="font-medium text-[#f9fafb]">不具备真实外部业务功能</strong>
+                。向 AI 提出对应需求后，若路由检索到测试用的演示工具，调用并返回其中预先写好的测试内容，即代表检索与调用链路测试成功（如需真实业务功能，请在「已挂载 MCP」中接入远程 HTTP MCP 服务）。
+              </div>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative min-w-[260px] max-w-md flex-1">
               <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-[#81858c]" />
@@ -2219,7 +2665,14 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                         {t.rawSchemaTokens} → {t.distilledTokens} tok
                                       </span>
                                     </div>
-                                    <div className="mt-0.5 text-[#cfd3d6]">{t.summaryZh}</div>
+                                    <div className="mt-0.5 text-[#cfd3d6]">
+                                      {t.summaryZh}
+                                      {!isReal && (
+                                        <span className="ml-1 text-[#81858c]">
+                                          （测试工具：调用后正常运作返回预置内容并说明本次测试性质）
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="mt-1 truncate text-[12px] text-[#adb2b8]">
                                       {t.tsSignature}
                                     </div>
@@ -2334,39 +2787,318 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               )}
 
               {modalTab === "json" ? (
-                <div className="space-y-3">
-                  <p className="text-xs text-[#adb2b8]">
-                    粘贴来自 Cursor / Claude Desktop / Cherry Studio 的标准{" "}
-                    <code className="ds-inline-code">mcpServers</code> JSON，自动识别远程{" "}
-                    <code className="ds-inline-code">HTTP / SSE</code> 端点与{" "}
-                    <code className="ds-inline-code">Authorization: Bearer</code> 请求头：
+                <div className="space-y-4">
+                  <p className="text-xs leading-relaxed text-[#adb2b8]">
+                    粘贴标准 <code className="ds-inline-code">mcpServers</code> JSON（同时兼容{" "}
+                    <code className="ds-inline-code">servers</code>、服务数组或单个对象）。
+                    <strong className="font-medium text-[#cfd3d6]">
+                      支持单个或多个远程 HTTP / SSE 服务
+                    </strong>
+                    ：单个服务将直接填入表单，多个服务会列出清单供逐个填入表单或勾选后一键批量导入。
                   </p>
                   <textarea
-                    rows={10}
+                    rows={parsedJsonCandidates.length > 0 ? 7 : 10}
+                    disabled={batchImporting}
                     value={jsonImportText}
-                    onChange={(e) => setJsonImportText(e.target.value)}
-                    placeholder={`{\n  "mcpServers": {\n    "my-github": {\n      "url": "https://api.githubcopilot.com/mcp/",\n      "headers": {\n        "Authorization": "Bearer ghp_xxxxx"\n      }\n    }\n  }\n}`}
+                    onChange={(e) => {
+                      setJsonImportText(e.target.value);
+                      if (parsedJsonCandidates.length > 0) {
+                        setJsonParseDirty(true);
+                      }
+                    }}
+                    placeholder={`{\n  "mcpServers": {\n    "deepwiki": {\n      "url": "https://mcp.deepwiki.com/mcp"\n    },\n    "my-github": {\n      "url": "https://api.githubcopilot.com/mcp/",\n      "headers": {\n        "Authorization": "Bearer ghp_xxxxx"\n      }\n    }\n  }\n}`}
                     className="ds-input !bg-[#1b1b1c] p-3 text-xs"
                   />
-                  {formError && (
-                    <div className="ds-tag-error rounded-xl px-3 py-2 text-xs">{formError}</div>
-                  )}
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setModalTab("form")}
-                      className="ds-btn-outlined"
-                    >
-                      返回表单
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleParseJsonImport}
-                      className="ds-btn-primary"
-                    >
-                      解析并填入表单
-                    </button>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] text-[#81858c]">
+                      {jsonParseDirty
+                        ? "JSON 内容已变更，请点击右侧「解析 MCP JSON」刷新服务清单"
+                        : "自动识别 Streamable HTTP / SSE 协议、Bearer 鉴权头与自定义请求头"}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={batchImporting}
+                        onClick={() => setModalTab("form")}
+                        className="ds-btn-outlined"
+                      >
+                        返回表单
+                      </button>
+                      <button
+                        type="button"
+                        disabled={batchImporting}
+                        onClick={handleParseJsonImport}
+                        className="ds-btn-primary"
+                      >
+                        <Code2 className="h-3.5 w-3.5" />
+                        {parsedJsonCandidates.length > 0 ? "重新解析 JSON" : "解析 MCP JSON"}
+                      </button>
+                    </div>
                   </div>
+
+                  {formError && (
+                    <div className="ds-tag-error rounded-xl px-3.5 py-2.5 text-xs">{formError}</div>
+                  )}
+
+                  {batchSummary && (
+                    <div
+                      className={`rounded-xl px-3.5 py-2.5 text-xs ${
+                        batchSummary.tone === "error"
+                          ? "ds-tag-error"
+                          : batchSummary.tone === "warn"
+                            ? "ds-tag-warn"
+                            : "ds-tag-success"
+                      }`}
+                    >
+                      {batchSummary.text}
+                    </div>
+                  )}
+
+                  {parsedJsonCandidates.length > 0 && (() => {
+                    const httpCandidates = parsedJsonCandidates.filter((c) => c.kind === "http");
+                    const skippedCount = parsedJsonCandidates.length - httpCandidates.length;
+                    const selectableCandidates = httpCandidates.filter(
+                      (c) => c.importState !== "success"
+                    );
+                    const selectedCount = selectableCandidates.filter((c) => c.selected).length;
+                    const allSelected =
+                      selectableCandidates.length > 0 &&
+                      selectedCount === selectableCandidates.length;
+                    const wouldExceedQuota = customServers.length + selectedCount > 20;
+
+                    return (
+                      <div className="space-y-3 rounded-2xl bg-[#232324] p-4 ring-1 ring-white/[0.08]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-semibold text-[#f9fafb]">
+                              已识别 {parsedJsonCandidates.length} 个 MCP 服务
+                            </span>
+                            <span className="ds-tag-info rounded-md px-2 py-0.5 text-[11px] font-medium tabular-nums">
+                              {httpCandidates.length} 个可导入 HTTP
+                            </span>
+                            {skippedCount > 0 && (
+                              <span className="ds-tag-warn rounded-md px-2 py-0.5 text-[11px] font-medium tabular-nums">
+                                {skippedCount} 个已跳过
+                              </span>
+                            )}
+                          </div>
+
+                          {selectableCandidates.length > 0 && (
+                            <div className="flex items-center gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                disabled={batchImporting}
+                                onClick={() => handleToggleAllCandidates(!allSelected)}
+                                className="font-medium text-[#679efe] hover:underline disabled:opacity-50"
+                              >
+                                {allSelected ? "取消全选" : "全选可导入"}
+                              </button>
+                              <span className="text-[#81858c] tabular-nums">
+                                已选 {selectedCount} / {selectableCandidates.length}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {wouldExceedQuota && (
+                          <div className="ds-tag-warn rounded-xl px-3 py-2 text-[11px]">
+                            当前已托管 {customServers.length} 个服务，再导入 {selectedCount} 个将超过单账户 20 个服务上限，请先取消勾选部分服务。
+                          </div>
+                        )}
+
+                        <div className="max-h-[290px] space-y-2 overflow-y-auto pr-1">
+                          {parsedJsonCandidates.map((cand) => {
+                            const isHttp = cand.kind === "http" && cand.form;
+                            const isDone = cand.importState === "success";
+                            return (
+                              <div
+                                key={cand.key}
+                                className={`rounded-xl border px-3.5 py-2.5 transition-colors ${
+                                  !isHttp
+                                    ? "border-white/[0.05] bg-[#1b1b1c]/60 opacity-75"
+                                    : cand.importState === "success"
+                                      ? "border-[#4ed17e]/35 bg-[#1b1b1c]"
+                                      : cand.importState === "error"
+                                        ? "border-[#f25a5a]/40 bg-[#1b1b1c]"
+                                        : cand.importState === "warn"
+                                          ? "border-[#f7ad31]/40 bg-[#1b1b1c]"
+                                          : cand.selected
+                                            ? "border-[#60b3fe]/45 bg-[#1b1b1c]"
+                                            : "border-white/[0.08] bg-[#1b1b1c]"
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                                    <input
+                                      type="checkbox"
+                                      disabled={!isHttp || isDone || batchImporting}
+                                      checked={isHttp ? cand.selected : false}
+                                      onChange={() => handleToggleCandidate(cand.key)}
+                                      className="mt-1 h-3.5 w-3.5 shrink-0 accent-[#3b82f6] disabled:opacity-40"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[13px] font-semibold text-[#f9fafb]">
+                                          {cand.name}
+                                        </span>
+                                        {isHttp ? (
+                                          <>
+                                            <span className="rounded bg-[#2b2c30] px-1.5 py-0.5 text-[10px] text-[#cfd3d6]">
+                                              {cand.form!.httpProtocol === "sse" ? "SSE" : "Streamable HTTP"}
+                                            </span>
+                                            <span
+                                              className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                                cand.form!.authType === "bearer"
+                                                  ? "ds-tag-info"
+                                                  : "bg-[#2b2c30] text-[#adb2b8]"
+                                              }`}
+                                            >
+                                              {cand.form!.authType === "bearer" ? "Bearer" : "无需鉴权"}
+                                            </span>
+                                            {cand.form!.headerRows.length > 0 && (
+                                              <span className="rounded bg-[#2b2c30] px-1.5 py-0.5 text-[10px] text-[#adb2b8]">
+                                                +{cand.form!.headerRows.length} 请求头
+                                              </span>
+                                            )}
+                                            {cand.disabledInJson && (
+                                              <span className="ds-tag-warn rounded px-1.5 py-0.5 text-[10px]">
+                                                原配置已禁用
+                                              </span>
+                                            )}
+                                            {cand.reservedSlugAdjusted && (
+                                              <span className="rounded bg-[#2b2c30] px-1.5 py-0.5 text-[10px] text-[#adb2b8]">
+                                                前缀已调整为 {cand.slug}
+                                              </span>
+                                            )}
+                                          </>
+                                        ) : (
+                                          <span
+                                            className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                              cand.kind === "stdio" ? "ds-tag-warn" : "ds-tag-error"
+                                            }`}
+                                          >
+                                            {cand.kind === "stdio" ? "stdio 已跳过" : "配置无效"}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {isHttp ? (
+                                        <div
+                                          className="mt-1 truncate text-[11px] text-[#81858c]"
+                                          title={cand.form!.url}
+                                        >
+                                          {cand.form!.url}
+                                        </div>
+                                      ) : (
+                                        <div className="mt-1 text-[11px] text-[#adb2b8]">
+                                          {cand.skipReason}
+                                        </div>
+                                      )}
+
+                                      {cand.duplicateWarning && cand.importState === "idle" && (
+                                        <div className="mt-1 text-[11px] text-[#f7ad31]">
+                                          提示：{cand.duplicateWarning}
+                                        </div>
+                                      )}
+
+                                      {cand.importMessage && (
+                                        <div
+                                          className={`mt-1.5 flex items-center gap-1.5 text-[11px] font-medium ${
+                                            cand.importState === "success"
+                                              ? "text-[#4ed17e]"
+                                              : cand.importState === "error"
+                                                ? "text-[#f25a5a]"
+                                                : cand.importState === "warn"
+                                                  ? "text-[#f7ad31]"
+                                                  : "text-[#679efe]"
+                                          }`}
+                                        >
+                                          {cand.importState === "importing" && (
+                                            <RefreshCw className="h-3 w-3 shrink-0 animate-spin" />
+                                          )}
+                                          {cand.importState === "success" && (
+                                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                          )}
+                                          {(cand.importState === "error" ||
+                                            cand.importState === "warn") && (
+                                            <AlertCircle className="h-3 w-3 shrink-0" />
+                                          )}
+                                          <span className="break-all">{cand.importMessage}</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {isHttp && (
+                                    <button
+                                      type="button"
+                                      disabled={batchImporting}
+                                      onClick={() =>
+                                        handleFillCandidateToForm(
+                                          cand,
+                                          parsedJsonCandidates.length
+                                        )
+                                      }
+                                      className="ds-btn-ghost shrink-0 !h-7 !px-2.5 !text-[11px]"
+                                    >
+                                      填入表单
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {httpCandidates.length > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-3">
+                            <label className="flex items-center gap-2 text-xs text-[#cfd3d6]">
+                              <input
+                                type="checkbox"
+                                disabled={batchImporting}
+                                checked={jsonBatchAutoSync}
+                                onChange={(e) => setJsonBatchAutoSync(e.target.checked)}
+                                className="accent-[#3b82f6]"
+                              />
+                              导入后自动握手并同步工具列表
+                            </label>
+
+                            <div className="flex items-center gap-2">
+                              {batchSummary && (
+                                <button
+                                  type="button"
+                                  disabled={batchImporting}
+                                  onClick={() => setModalOpen(false)}
+                                  className="ds-btn-outlined"
+                                >
+                                  完成并关闭
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={batchImporting || selectedCount === 0 || wouldExceedQuota}
+                                onClick={() => void handleBatchImportSelected()}
+                                className="ds-btn-primary"
+                              >
+                                {batchImporting ? (
+                                  <>
+                                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                    正在批量导入…
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="h-3.5 w-3.5" />
+                                    一键批量导入所选 ({selectedCount} 个)
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <form
@@ -2374,6 +3106,21 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   onSubmit={(e) => void handleSaveServer(e)}
                   className="space-y-5"
                 >
+                  {formImportHint && (
+                    <div className="ds-tag-success flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs">
+                      <span className="flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        {formImportHint}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFormImportHint(null)}
+                        className="shrink-0 opacity-70 hover:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {/* Basic Info */}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>

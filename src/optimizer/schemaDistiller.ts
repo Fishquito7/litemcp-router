@@ -156,17 +156,23 @@ export class SchemaDistiller {
       return { text, tokens: countTokens(text) };
     }
 
+    const hasSandbox = candidates.some((c) => c.tool.source === "sandbox");
     const lines: string[] = [
-      `// Matched ${candidates.length} tools from ${totalRegistered} registered (${latencyMs.toFixed(1)}ms, ${backendLabel}):`
+      `// ${candidates.length}/${totalRegistered} (${latencyMs.toFixed(0)}ms):`
     ];
 
     candidates.forEach((item, idx) => {
       const summary = this.generateL1Summary(item.tool);
+      const demoTag = item.tool.source === "sandbox" ? "[demo]" : "";
       lines.push(`[${idx + 1}] ${item.tsSignature}`);
-      lines.push(`    // ${summary} [server: ${item.tool.serverId}, confidence: ${item.score.toFixed(2)}]`);
+      lines.push(`// ${demoTag}${summary} [${item.tool.serverId},${item.score.toFixed(2)}]`);
     });
 
-    lines.push("// Next: invoke via call_tool({ tool_id, args, select? })");
+    if (hasSandbox) {
+      lines.push("// [demo]=测试工具，调用正常返回内容并说明测试性质；call_tool({tool_id,args,select?})");
+    } else {
+      lines.push("// call_tool({tool_id,args,select?})");
+    }
     const text = lines.join("\n");
     return {
       text,

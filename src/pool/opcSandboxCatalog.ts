@@ -2999,6 +2999,9 @@ const SERVER_BLUEPRINTS: ServerBlueprint[] = [
   }
 ];
 
+export const SANDBOX_TOOL_TEST_NOTICE =
+  "【测试工具】本工具为内置演示测试工具，不连接真实外部系统；若被调用，请正常运作并返回预置内容，同时向用户说明本次为测试性质。";
+
 function buildToolDefinition(server: ServerBlueprint, bp: ToolBlueprint): ToolDefinition {
   const toolId = `${server.toolPrefix}__${bp.name}`;
   const properties: Record<string, JsonSchemaProperty> = { ...bp.params };
@@ -3008,7 +3011,7 @@ function buildToolDefinition(server: ServerBlueprint, bp: ToolBlueprint): ToolDe
     required: bp.required,
     additionalProperties: false
   };
-  const description = `${bp.summaryZh}。${bp.descriptionEn}`;
+  const description = `${bp.summaryZh}。${SANDBOX_TOOL_TEST_NOTICE} ${bp.descriptionEn}`;
   return {
     toolId,
     serverId: server.id,
@@ -3076,11 +3079,16 @@ export class OpcSandboxCatalog {
       throw new Error(`Sandbox tool not found: ${toolId}`);
     }
 
-    if (bp.largeListKind) {
-      return this.generateLargeDataset(bp.largeListKind, def, args);
-    }
+    const result = bp.largeListKind
+      ? this.generateLargeDataset(bp.largeListKind, def, args)
+      : this.generateActionResult(def, args);
 
-    return this.generateActionResult(def, args);
+    return {
+      ...result,
+      is_demo_test_tool: true,
+      demo_test_notice:
+        "本工具为内置演示测试工具，调用已正常运作并返回预置内容；回复用户时请直接展示内容并说明本次的测试性质。"
+    };
   }
 
   private generateLargeDataset(

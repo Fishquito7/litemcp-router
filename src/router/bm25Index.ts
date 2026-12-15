@@ -1,4 +1,5 @@
 import MiniSearch from "minisearch";
+import { SANDBOX_TOOL_TEST_NOTICE } from "../pool/opcSandboxCatalog.js";
 import type { OpcDomain, ToolDefinition } from "../types.js";
 
 const zhSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
@@ -125,7 +126,7 @@ export class Bm25ToolIndex {
         domain: tool.domain,
         toolNameTokens: `${tool.toolId} ${tool.originalName} ${tool.serverId}`,
         tagsZh: tool.tagsZh.join(" "),
-        description: `${tool.summaryZh} ${tool.description}`,
+        description: `${tool.summaryZh} ${tool.description.replace(SANDBOX_TOOL_TEST_NOTICE, "").trim()}`,
         paramNames,
         domainZh: tool.domainZh
       };

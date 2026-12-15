@@ -33,6 +33,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({
     null
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [configMode, setConfigMode] = useState<"full" | "append">("full");
 
   const loadKeys = useCallback(async () => {
     setLoading(true);
@@ -314,56 +315,74 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-xs text-[#adb2b8]">
-                    <span>Cursor / Cherry Studio MCP 配置 JSON</span>
-                    <button
-                      onClick={() =>
-                        copyText(
-                          "cfg",
-                          JSON.stringify(
-                            {
-                              mcpServers: {
-                                "litemcp-router": {
-                                  url: mcpUrl,
-                                  headers: {
-                                    Authorization: `Bearer ${createdSecret.secretKey}`
-                                  }
-                                }
-                              }
-                            },
-                            null,
-                            2
-                          )
-                        )
+                {(() => {
+                  const entryObj = {
+                    url: mcpUrl,
+                    headers: {
+                      Authorization: `Bearer ${createdSecret.secretKey}`
+                    }
+                  };
+                  const fullJson = JSON.stringify(
+                    {
+                      mcpServers: {
+                        "litemcp-router": entryObj
                       }
-                      className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
-                    >
-                      {copiedId === "cfg" ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      {copiedId === "cfg" ? "已复制配置" : "复制 MCP 配置"}
-                    </button>
-                  </div>
-                  <pre className="ds-code-block overflow-x-auto p-3.5 text-[12.5px] leading-relaxed text-[#4ed17e]">
-                    {JSON.stringify(
-                      {
-                        mcpServers: {
-                          "litemcp-router": {
-                            url: mcpUrl,
-                            headers: {
-                              Authorization: `Bearer ${createdSecret.secretKey}`
-                            }
-                          }
-                        }
-                      },
-                      null,
-                      2
-                    )}
-                  </pre>
-                </div>
+                    },
+                    null,
+                    2
+                  );
+                  const appendSnippet = `"litemcp-router": ${JSON.stringify(entryObj, null, 2)}`;
+                  const activeCfg = configMode === "full" ? fullJson : appendSnippet;
+
+                  return (
+                    <div>
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#adb2b8]">
+                        <span className="font-medium text-[#cfd3d6]">AI 助手通用 MCP 配置 JSON</span>
+                        <div className="flex items-center gap-2">
+                          <div className="ds-segmented !p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setConfigMode("full")}
+                              className={`ds-segmented-btn !px-2 !py-0.5 !text-[11px] ${
+                                configMode === "full" ? "ds-segmented-btn--active" : ""
+                              }`}
+                            >
+                              完整 JSON
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfigMode("append")}
+                              className={`ds-segmented-btn !px-2 !py-0.5 !text-[11px] ${
+                                configMode === "append" ? "ds-segmented-btn--active" : ""
+                              }`}
+                            >
+                              追加到已有 MCP
+                            </button>
+                          </div>
+                          <button
+                            onClick={() => copyText("cfg", activeCfg)}
+                            className="inline-flex items-center gap-1 font-medium text-[#679efe] hover:underline"
+                          >
+                            {copiedId === "cfg" ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedId === "cfg" ? "已复制" : "复制"}
+                          </button>
+                        </div>
+                      </div>
+                      <pre className="ds-code-block overflow-x-auto p-3.5 text-[12.5px] leading-relaxed text-[#4ed17e]">
+                        {activeCfg}
+                      </pre>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-[#81858c]">
+                        {configMode === "full"
+                          ? "首次配置可直接整段粘贴；若已有其他 MCP，请切到「追加到已有 MCP」避免覆盖原有配置。"
+                          : "将上方片段粘贴到现有 \"mcpServers\": { ... } 花括号内（与上一项用逗号隔开），不会覆盖原有 MCP。"}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex justify-end pt-1">
                   <button
