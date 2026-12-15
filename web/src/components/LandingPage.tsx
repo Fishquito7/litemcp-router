@@ -144,10 +144,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           {/* 3 Impact Stat Cards */}
           <div className="mt-16 grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="ds-card px-6 py-5">
-              <div className="text-[13px] text-[#adb2b8]">首轮 MCP 工具说明 Token 压减</div>
+              <div className="text-[13px] text-[#adb2b8]">首轮 MCP 工具说明 Token</div>
               <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span className="text-[32px] font-semibold tracking-tight text-[#4ed17e] tabular-nums">
-                  压缩 90%+
+                  压减 90%+
                 </span>
                 <span className="text-[13px] text-[#81858c] tabular-nums">
                   封顶约 600 Token
