@@ -247,7 +247,6 @@ function openOAuthLoadingPopup(): Window | null {
 }
 
 export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
-  user,
   packs,
   onRefresh,
   onNavigateBilling,
@@ -300,8 +299,6 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const [jsonImportText, setJsonImportText] = useState("");
   const [saving, setSaving] = useState(false);
   const [discovering, setDiscovering] = useState(false);
-  const [localDirPath, setLocalDirPath] = useState("");
-  const [inspectingDir, setInspectingDir] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedCallback, setCopiedCallback] = useState(false);
   const [showOAuthAdvanced, setShowOAuthAdvanced] = useState(false);
@@ -551,28 +548,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
     return () => window.removeEventListener("message", handler);
   }, [loadCustomServers, onRefresh]);
 
-  const openCreateModal = (preset?: "stdio" | "http" | "echo_demo") => {
+  const openCreateModal = () => {
     setEditingServer(null);
     setFormError(null);
     setModalTab("form");
     setShowOAuthAdvanced(false);
-    if (preset === "echo_demo") {
-      setForm({
-        ...createEmptyForm("stdio"),
-        name: "我的私有 Echo 诊断服务",
-        slug: "my_echo",
-        description: "独立隔离的本地 stdio MCP 示例，可测试 Bearer 环境变量注入与按需懒唤醒",
-        domain: "dev",
-        transport: "stdio",
-        command: "node",
-        argsText: "dist/pool/downstreamEchoServer.js",
-        idleTtlSec: "180",
-        authType: "none",
-        autoSync: true
-      });
-    } else {
-      setForm(createEmptyForm(preset ?? "http"));
-    }
+    setForm(createEmptyForm("http"));
     setModalOpen(true);
   };
 
@@ -587,56 +568,6 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           Boolean(srv.auth.oauth?.authorizationUrl || srv.auth.oauth?.clientId))
     );
     setModalOpen(true);
-  };
-
-  const handleInspectLocalDir = async () => {
-    const raw = localDirPath.trim();
-    if (!raw) {
-      setFormError("请粘贴本地 MCP 目录路径，例如 C:\\Users\\fishq\\Desktop\\REA-MCP");
-      return;
-    }
-    setInspectingDir(true);
-    setFormError(null);
-    try {
-      const res = await apiFetch<{
-        ok: boolean;
-        inspected: {
-          name: string;
-          slug: string;
-          description: string;
-          command: string;
-          args: string[];
-          cwd: string;
-          env?: Record<string, string>;
-          detectedFrom: string;
-        };
-      }>("/api/servers/stdio/inspect-dir", {
-        method: "POST",
-        body: JSON.stringify({ dirPath: raw })
-      });
-      const info = res.inspected;
-      setForm((prev) => ({
-        ...prev,
-        name: prev.name.trim() || info.name,
-        slug: prev.slug.trim() || info.slug,
-        description: prev.description.trim() || info.description,
-        transport: "stdio",
-        command: info.command,
-        argsText: info.args.join("\n"),
-        cwd: info.cwd,
-        envRows: info.env
-          ? Object.entries(info.env).map(([key, value]) => ({ key, value }))
-          : prev.envRows
-      }));
-      setNotice({
-        type: "success",
-        text: `已从 ${info.detectedFrom} 自动识别本地 MCP 启动命令与参数，点击「确认添加」即可完成托管与同步。`
-      });
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInspectingDir(false);
-    }
   };
 
   const handleParseJsonImport = () => {
@@ -668,46 +599,42 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       }
 
       if (!cfg) {
-        throw new Error("未找到有效的 MCP Server 对象，请粘贴 mcpServers JSON 或包含 command/url 的对象");
+        throw new Error("未找到有效的远程 HTTP MCP 对象，请粘贴包含 url 字段的 mcpServers JSON");
       }
 
       const isHttp = typeof cfg.url === "string" && cfg.url.trim().length > 0;
+      if (!isHttp) {
+        throw new Error(
+          "检测到该 JSON 为本地 stdio 命令配置；此处仅支持远程 HTTP / SSE MCP。如需托管自有 stdio MCP，请点击「上传 MCP 包」上传压缩包或脚本到个人 Profile 沙箱。"
+        );
+      }
 
-      const next = createEmptyForm(isHttp ? "http" : "stdio");
+      const next = createEmptyForm("http");
       next.name = keyName;
       next.slug = keyName
         .toLowerCase()
         .replace(/[^a-z0-9_]+/g, "_")
         .replace(/^_+|_+$/g, "");
-      if (isHttp) {
-        next.url = stripQuotes(String(cfg.url));
-        if (cfg.transport === "sse" || cfg.type === "sse") {
-          next.httpProtocol = "sse";
-        }
-        const rawHeaders =
-          cfg.headers && typeof cfg.headers === "object"
-            ? (cfg.headers as Record<string, string>)
-            : {};
-        const remainingHeaders: KvRow[] = [];
-        for (const [hk, hv] of Object.entries(rawHeaders)) {
-          if (hk.toLowerCase() === "authorization" && /^bearer\s+/i.test(String(hv))) {
-            next.authType = "bearer";
-            next.bearerToken = String(hv).replace(/^bearer\s+/i, "").trim();
-            next.bearerHeaderName = hk;
-            next.bearerPrefix = "Bearer";
-          } else {
-            remainingHeaders.push({ key: hk, value: String(hv) });
-          }
-        }
-        next.headerRows = remainingHeaders;
-      } else {
-        next.command = typeof cfg.command === "string" ? stripQuotes(cfg.command) : "npx";
-        next.argsText = Array.isArray(cfg.args) ? cfg.args.map((a) => stripQuotes(String(a))).join("\n") : "";
-        if (typeof cfg.cwd === "string") next.cwd = stripQuotes(cfg.cwd);
-        const rawEnv =
-          cfg.env && typeof cfg.env === "object" ? (cfg.env as Record<string, string>) : {};
-        next.envRows = Object.entries(rawEnv).map(([k, v]) => ({ key: k, value: String(v) }));
+      next.url = stripQuotes(String(cfg.url));
+      if (cfg.transport === "sse" || cfg.type === "sse") {
+        next.httpProtocol = "sse";
       }
+      const rawHeaders =
+        cfg.headers && typeof cfg.headers === "object"
+          ? (cfg.headers as Record<string, string>)
+          : {};
+      const remainingHeaders: KvRow[] = [];
+      for (const [hk, hv] of Object.entries(rawHeaders)) {
+        if (hk.toLowerCase() === "authorization" && /^bearer\s+/i.test(String(hv))) {
+          next.authType = "bearer";
+          next.bearerToken = String(hv).replace(/^bearer\s+/i, "").trim();
+          next.bearerHeaderName = hk;
+          next.bearerPrefix = "Bearer";
+        } else {
+          remainingHeaders.push({ key: hk, value: String(hv) });
+        }
+      }
+      next.headerRows = remainingHeaders;
 
       setForm(next);
       setModalTab("form");
@@ -1277,11 +1204,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             上传 MCP 包
           </button>
           <button
-            onClick={() => openCreateModal("http")}
+            onClick={() => openCreateModal()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]"
           >
-            <Plus className="h-4 w-4" />
-            添加远程 / 自定义 MCP
+            <Globe className="h-4 w-4" />
+            添加 HTTP MCP
           </button>
         </div>
       </div>
@@ -1465,7 +1392,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4D6BFE]" />
             <div className="leading-relaxed">
               <strong className="text-slate-900">严格多租户隔离托管：</strong>
-              您在此添加的 <code className="rounded bg-white px-1 py-0.5 font-mono">stdio</code> 子进程与远程{" "}
+              您上传到独立 Profile 沙箱的 MCP 包与接入的远程{" "}
               <code className="rounded bg-white px-1 py-0.5 font-mono">HTTP / SSE</code> MCP 服务均仅归属当前账号，
               Bearer 密钥与 OAuth 令牌采用 AES-256-GCM 加密保存。同步后的工具会自动热写入您的专属语义路由索引，
               通过 <code className="rounded bg-white px-1 py-0.5 font-mono">/mcp</code> 携带您的 API Key 即可搜索并调用，其他成员完全不可见。
@@ -1477,33 +1404,26 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EEF2FF] text-[#4D6BFE]">
                 <Plus className="h-6 w-6" />
               </div>
-              <h3 className="mt-4 text-base font-semibold text-slate-900">尚未托管任何自定义 MCP 服务</h3>
+              <h3 className="mt-4 text-base font-semibold text-slate-900">尚未托管任何私有 MCP 服务</h3>
               <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500">
-                支持本地命令行 <code className="font-mono text-slate-700">stdio</code>（Node / npx / Python / uvx）与远程{" "}
-                <code className="font-mono text-slate-700">Streamable HTTP / SSE</code> 端点，原生支持{" "}
-                <strong>Bearer Token</strong> 与 <strong>OAuth 2.0 (PKCE / Client Credentials)</strong> 鉴权。
+                可上传自有 MCP 压缩包或脚本到您的独立 Profile 沙箱一键托管，或直接接入远程{" "}
+                <code className="font-mono text-slate-700">Streamable HTTP / SSE</code> 端点（原生支持{" "}
+                <strong>Bearer Token</strong> 与 <strong>OAuth 2.0 / 2.1</strong> 鉴权）。
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 <button
-                  onClick={() => openCreateModal("http")}
+                  onClick={() => setActiveSubTab("packages")}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-2 text-xs font-semibold text-[#4D6BFE] hover:bg-indigo-100"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  上传 MCP 包
+                </button>
+                <button
+                  onClick={() => openCreateModal()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#4D6BFE] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B57E8]"
                 >
                   <Globe className="h-3.5 w-3.5" />
-                  托管远程 HTTP MCP
-                </button>
-                <button
-                  onClick={() => openCreateModal("stdio")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Terminal className="h-3.5 w-3.5 text-[#4D6BFE]" />
-                  托管本地 stdio MCP
-                </button>
-                <button
-                  onClick={() => openCreateModal("echo_demo")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-2 text-xs font-medium text-[#4D6BFE] hover:bg-indigo-100"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  快速体验本地 Echo 示例
+                  添加 HTTP MCP
                 </button>
               </div>
             </div>
@@ -2329,10 +2249,16 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  {editingServer ? `编辑托管服务：${editingServer.name}` : "添加自定义 MCP 服务"}
+                  {editingServer
+                    ? editingServer.transport === "stdio"
+                      ? `编辑 Profile 托管服务：${editingServer.name}`
+                      : `编辑 HTTP MCP 服务：${editingServer.name}`
+                    : "添加 HTTP MCP 服务"}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  仅对当前登录账户可见，支持 stdio 子进程与 HTTP/SSE 端点及 Bearer / OAuth 2.0 鉴权
+                  {editingServer?.transport === "stdio"
+                    ? "调整该 Profile 沙箱包的启动命令、入口参数、环境变量或闲置回收配置"
+                    : "仅对当前登录账户可见，支持远程 Streamable HTTP / Legacy SSE 端点及 Bearer / OAuth 2.1 鉴权"}
                 </p>
               </div>
               <button
@@ -2379,22 +2305,6 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         type="button"
                         onClick={() =>
                           setForm({
-                            ...createEmptyForm("stdio"),
-                            name: "本地 Echo 诊断 MCP",
-                            slug: "my_echo",
-                            description: "本地 stdio 子进程示例",
-                            command: "node",
-                            argsText: "dist/pool/downstreamEchoServer.js"
-                          })
-                        }
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 hover:border-[#4D6BFE] hover:text-[#4D6BFE]"
-                      >
-                        填充 stdio 示例
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm({
                             ...createEmptyForm("http"),
                             name: "远程 Bearer HTTP MCP",
                             slug: "remote_api",
@@ -2431,8 +2341,8 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                 <div className="space-y-3">
                   <p className="text-xs text-slate-600">
                     粘贴来自 Cursor / Claude Desktop / Cherry Studio 的标准{" "}
-                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">mcpServers</code> JSON，自动识别{" "}
-                    <code className="font-mono">stdio</code> / <code className="font-mono">http</code> 与{" "}
+                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">mcpServers</code> JSON，自动识别远程{" "}
+                    <code className="font-mono">HTTP / SSE</code> 端点与{" "}
                     <code className="font-mono">Authorization: Bearer</code> 请求头：
                   </p>
                   <textarea
@@ -2524,92 +2434,17 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Transport Selector */}
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-700">托管传输模式</label>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {(
-                        [
-                          {
-                            id: "http",
-                            title: "HTTP 远程托管",
-                            desc: "Streamable HTTP / Legacy SSE",
-                            icon: <Globe className="h-4 w-4" />
-                          },
-                          {
-                            id: "stdio",
-                            title: "stdio 子进程托管",
-                            desc: "按需懒唤醒 · 闲置自动回收",
-                            icon: <Terminal className="h-4 w-4" />
-                          }
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={Boolean(editingServer)}
-                          onClick={() => setForm({ ...form, transport: opt.id })}
-                          className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${
-                            form.transport === opt.id
-                              ? "border-[#4D6BFE] bg-[#EEF2FF]/70 text-[#4D6BFE]"
-                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                          } disabled:cursor-not-allowed disabled:opacity-70`}
-                        >
-                          {opt.icon}
-                          <div>
-                            <div className="text-xs font-semibold">{opt.title}</div>
-                            <div className="text-[11px] opacity-75">{opt.desc}</div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Transport Specific Fields */}
-                  {form.transport === "stdio" ? (
+                  {/* Transport Specific Fields (Creation is HTTP-only; stdio fields only appear when editing an existing Profile package service) */}
+                  {editingServer && form.transport === "stdio" ? (
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                      {/* Quick Local Directory Auto-Detect (Admin only; standard users upload packages to Profile) */}
-                      {!editingServer && user.role === "admin" ? (
-                        <div className="rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/60 p-3">
-                          <label className="mb-1.5 block text-[11px] font-medium text-slate-700">
-                            管理员本地 MCP 文件夹快速识别（自动读取 mcp.json / start-*-mcp.cmd / package.json）
-                          </label>
-                          <div className="flex gap-2">
-                            <input
-                              type="text"
-                              value={localDirPath}
-                              onChange={(e) => setLocalDirPath(e.target.value)}
-                              placeholder='直接粘贴目录路径，例如 "C:\Users\fishq\Desktop\REA-MCP"'
-                              className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => void handleInspectLocalDir()}
-                              disabled={inspectingDir}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#4D6BFE] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#3B57E8] disabled:opacity-50"
-                            >
-                              <Sparkles className="h-3.5 w-3.5" />
-                              {inspectingDir ? "识别中…" : "自动识别"}
-                            </button>
-                          </div>
-                        </div>
-                      ) : !editingServer ? (
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/60 px-3 py-2.5 text-[11px] text-slate-700">
+                      {editingServer.packageId && (
+                        <div className="flex items-center gap-2 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] text-violet-800">
+                          <Package className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            在 Linux 云端托管自有 stdio MCP，请先上传压缩包或脚本到您的独立 Profile 沙箱，再一键挂载。
+                            已绑定 Profile 沙箱包 <code className="font-mono font-semibold">{editingServer.packageId}</code>（工作目录已自动锁定至该包沙箱根目录）
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalOpen(false);
-                              setActiveSubTab("packages");
-                            }}
-                            className="shrink-0 rounded-lg bg-[#4D6BFE] px-2.5 py-1 font-semibold text-white hover:bg-[#3B57E8]"
-                          >
-                            去上传包
-                          </button>
                         </div>
-                      ) : null}
+                      )}
 
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="sm:col-span-1">
@@ -2621,37 +2456,39 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             required
                             value={form.command}
                             onChange={(e) => setForm({ ...form, command: e.target.value })}
-                            placeholder="node / npx / python / uvx"
+                            placeholder="node / python3"
                             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
                           />
                         </div>
                         <div className="sm:col-span-2">
                           <label className="mb-1 block text-xs font-medium text-slate-700">
-                            启动参数 args（每行一个参数，或空格/JSON数组）
+                            入口参数 args（每行一个参数）
                           </label>
                           <textarea
                             rows={2}
                             value={form.argsText}
                             onChange={(e) => setForm({ ...form, argsText: e.target.value })}
-                            placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/data/workspace"}
+                            placeholder={"dist/index.js"}
                             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
                           />
                         </div>
                       </div>
 
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-700">
-                            工作目录 cwd（可选）
-                          </label>
-                          <input
-                            type="text"
-                            value={form.cwd}
-                            onChange={(e) => setForm({ ...form, cwd: e.target.value })}
-                            placeholder="默认使用网关项目根目录"
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
-                          />
-                        </div>
+                      <div className={`grid gap-3 ${editingServer.packageId ? "sm:grid-cols-1" : "sm:grid-cols-2"}`}>
+                        {!editingServer.packageId && (
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                              工作目录 cwd（可选）
+                            </label>
+                            <input
+                              type="text"
+                              value={form.cwd}
+                              onChange={(e) => setForm({ ...form, cwd: e.target.value })}
+                              placeholder="默认使用沙箱工作目录"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
+                            />
+                          </div>
+                        )}
                         <div>
                           <label className="mb-1 block text-xs font-medium text-slate-700">
                             闲置休眠回收 TTL（秒）
@@ -2867,7 +2704,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs focus:border-[#4D6BFE] focus:outline-none"
                           />
                         </div>
-                        <div className="grid gap-2.5 sm:grid-cols-3">
+                        <div
+                          className={`grid gap-2.5 ${
+                            editingServer && form.transport === "stdio" ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                          }`}
+                        >
                           <div>
                             <label className="mb-1 block text-[11px] text-slate-600">HTTP Header 名称</label>
                             <input
@@ -2887,17 +2728,19 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
                             />
                           </div>
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600">
-                              stdio 注入环境变量名
-                            </label>
-                            <input
-                              type="text"
-                              value={form.bearerEnvVar}
-                              onChange={(e) => setForm({ ...form, bearerEnvVar: e.target.value })}
-                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
-                            />
-                          </div>
+                          {editingServer && form.transport === "stdio" && (
+                            <div>
+                              <label className="mb-1 block text-[11px] text-slate-600">
+                                注入环境变量名
+                              </label>
+                              <input
+                                type="text"
+                                value={form.bearerEnvVar}
+                                onChange={(e) => setForm({ ...form, bearerEnvVar: e.target.value })}
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                              />
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
