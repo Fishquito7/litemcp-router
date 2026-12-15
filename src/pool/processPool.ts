@@ -472,7 +472,7 @@ export class SouthboundProcessPool {
 
     // Unwrap JSON text content cleanly so PayloadPruner can apply JMESPath & pagination
     const content = Array.isArray(response.content) ? response.content : [];
-    const firstText = content.find(
+    const textBlocks = content.filter(
       (item: unknown): item is { type: "text"; text: string } =>
         typeof item === "object" &&
         item !== null &&
@@ -480,12 +480,15 @@ export class SouthboundProcessPool {
         typeof (item as { text?: unknown }).text === "string"
     );
 
-    if (firstText) {
+    if (textBlocks.length === 1) {
       try {
-        return JSON.parse(firstText.text);
+        return JSON.parse(textBlocks[0].text);
       } catch {
-        return { text: firstText.text };
+        return { text: textBlocks[0].text };
       }
+    }
+    if (textBlocks.length > 1) {
+      return { text: textBlocks.map((b) => b.text).join("\n\n") };
     }
     return response;
   }
@@ -1131,7 +1134,7 @@ export class SouthboundProcessPool {
     this.emitUserServerState(server, handle);
 
     const content = Array.isArray(response.content) ? response.content : [];
-    const firstText = content.find(
+    const textBlocks = content.filter(
       (item: unknown): item is { type: "text"; text: string } =>
         typeof item === "object" &&
         item !== null &&
@@ -1139,12 +1142,15 @@ export class SouthboundProcessPool {
         typeof (item as { text?: unknown }).text === "string"
     );
 
-    if (firstText) {
+    if (textBlocks.length === 1) {
       try {
-        return JSON.parse(firstText.text);
+        return JSON.parse(textBlocks[0].text);
       } catch {
-        return { text: firstText.text };
+        return { text: textBlocks[0].text };
       }
+    }
+    if (textBlocks.length > 1) {
+      return { text: textBlocks.map((b) => b.text).join("\n\n") };
     }
     return response;
   }

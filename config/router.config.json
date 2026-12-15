@@ -19,7 +19,7 @@
     "downloadTimeoutMs": 20000
   },
   "optimizer": {
-    "payloadMaxTokens": 1000,
+    "payloadMaxTokens": 2048,
     "pageSize": 10,
     "pageTtlMs": 600000,
     "cacheHitDiscount": 0.1,

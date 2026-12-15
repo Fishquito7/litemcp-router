@@ -437,7 +437,85 @@ async function main(): Promise<void> {
         "Page 2 items must differ from Page 1"
       );
 
-      return `Raw=${projRes.rawTokens.toLocaleString()} tok -> JMESPath=${projRes.prunedTokens} tok (-${projSavingsPct.toFixed(1)}%) | Auto-Page1=${page1Res.prunedTokens} tok (-${autoSavingsPct.toFixed(1)}%, cursor=${page1Res.cursor}) -> Page2 fetched ${page2Obj.items.length} items`;
+      // 5C. 2048-token ceiling + lossless cursor pagination for long Markdown text & plain non-array JSON objects
+      const pruner = httpHandle.runtime.pruner;
+      // Within 2048 tokens -> must NOT truncate
+      const mediumMarkdown = Array.from(
+        { length: 22 },
+        (_, i) => `## Section ${i + 1}\nThis paragraph explains module ${i + 1} architecture and routing behavior in detail.\n`
+      ).join("\n");
+      const mediumRes = pruner.prune("deepwiki__read_wiki_contents", { text: mediumMarkdown });
+      assert.equal(mediumRes.truncated, false, "Text under 2048 tokens must not be truncated");
+      assert.equal(JSON.parse(mediumRes.text).text, mediumMarkdown);
+
+      // Exceeding 2048 tokens -> Markdown text MUST paginate losslessly via cursor & __page__
+      const longMarkdown = Array.from(
+        { length: 140 },
+        (_, i) =>
+          `## Section ${i + 1}: DeepWiki Architecture Notes\nModule ${i + 1} handles semantic indexing, KV-Cache prefix freezing, outbound payload compression, and multi-tenant isolation for repository documentation.\n`
+      ).join("\n");
+      const mdPage1 = pruner.prune("deepwiki__read_wiki_contents", { text: longMarkdown });
+      assert.equal(mdPage1.truncated, true, "Long Markdown (>2048 tok) must paginate");
+      assert.ok(mdPage1.cursor && (mdPage1.totalPages ?? 0) >= 2, "Expected >= 2 pages for long Markdown");
+      assert.ok(mdPage1.prunedTokens <= 2048, `Markdown Page 1 exceeded 2048 tokens: ${mdPage1.prunedTokens}`);
+      const mdP1Obj = JSON.parse(mdPage1.text) as {
+        content_type: string;
+        pagination: { cursor: string; page: number; total_pages: number; has_more: boolean };
+        text: string;
+      };
+      assert.equal(mdP1Obj.content_type, "text");
+      let reconstructedMd = mdP1Obj.text;
+      for (let p = 2; p <= mdP1Obj.pagination.total_pages; p++) {
+        const nextPage = await httpHandle.runtime.invokeToolDirect({
+          sessionId: "gate5-session",
+          mode: "proxy",
+          toolId: "__page__",
+          cursor: mdPage1.cursor,
+          args: { page: p }
+        });
+        assert.ok(nextPage.prunedTokens <= 2048, `Markdown Page ${p} exceeded 2048 tokens: ${nextPage.prunedTokens}`);
+        const pObj = JSON.parse(nextPage.text) as {
+          pagination: { page: number; has_more: boolean };
+          text: string;
+        };
+        assert.equal(pObj.pagination.page, p);
+        assert.equal(pObj.pagination.has_more, p < mdP1Obj.pagination.total_pages);
+        reconstructedMd += pObj.text;
+      }
+      assert.equal(reconstructedMd, longMarkdown, "Reconstructed Markdown across all pages must match 100% losslessly");
+
+      // Large non-array plain JSON object -> MUST paginate losslessly via cursor & __page__
+      const bigPlainObj: Record<string, Record<string, string | number>> = {};
+      for (let i = 0; i < 85; i++) {
+        bigPlainObj[`module_${String(i).padStart(2, "0")}`] = {
+          owner: `team_${i % 5}`,
+          summary: `Detailed technical specification and runtime configuration for subsystem module_${i} with diagnostics metadata.`,
+          latencyBudgetMs: 25 + i
+        };
+      }
+      const expectedJson = JSON.stringify(bigPlainObj);
+      const objPage1 = pruner.prune("custom__inspect_config_tree", bigPlainObj);
+      assert.equal(objPage1.truncated, true, "Large non-array JSON object (>2048 tok) must paginate");
+      assert.ok(objPage1.cursor && (objPage1.totalPages ?? 0) >= 2, "Expected >= 2 pages for large plain object");
+      assert.ok(objPage1.prunedTokens <= 2048, `Object Page 1 exceeded 2048 tokens: ${objPage1.prunedTokens}`);
+      const objP1Parsed = JSON.parse(objPage1.text) as {
+        content_type: string;
+        object_schema?: Record<string, string>;
+        pagination: { total_pages: number };
+        content: string;
+      };
+      assert.equal(objP1Parsed.content_type, "json_object");
+      assert.ok(objP1Parsed.object_schema && objP1Parsed.object_schema.module_00 === "object");
+      let reconstructedJson = objP1Parsed.content;
+      for (let p = 2; p <= objP1Parsed.pagination.total_pages; p++) {
+        const nextPage = pruner.fetchPage(objPage1.cursor, p);
+        assert.ok(nextPage.prunedTokens <= 2048, `Object Page ${p} exceeded 2048 tokens: ${nextPage.prunedTokens}`);
+        const pObj = JSON.parse(nextPage.text) as { content: string };
+        reconstructedJson += pObj.content;
+      }
+      assert.equal(reconstructedJson, expectedJson, "Reconstructed JSON object across all pages must match 100% losslessly");
+
+      return `Raw=${projRes.rawTokens.toLocaleString()} tok -> JMESPath=${projRes.prunedTokens} tok (-${projSavingsPct.toFixed(1)}%) | Auto-Page1=${page1Res.prunedTokens} tok (-${autoSavingsPct.toFixed(1)}%, cursor=${page1Res.cursor}) -> Page2=${page2Obj.items.length} items | Text(${mdP1Obj.pagination.total_pages}p) & Object(${objP1Parsed.pagination.total_pages}p) <=2048 tok lossless pagination OK`;
     });
 
     // -----------------------------------------------------------------------
