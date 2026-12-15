@@ -258,6 +258,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   const [profile, setProfile] = useState<UserProfileSummary | null>(null);
   const [loadingCustom, setLoadingCustom] = useState(false);
   const [uploadingPkg, setUploadingPkg] = useState(false);
+  const [uploadingLabel, setUploadingLabel] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [mountingPkg, setMountingPkg] = useState<PublicProfilePackage | null>(null);
   const [mountForm, setMountForm] = useState({
@@ -355,7 +356,16 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
   };
 
   const handleUploadPackageFile = async (file: File) => {
+    const sizeMb = file.size / (1024 * 1024);
+    if (sizeMb > 300) {
+      setNotice({
+        type: "error",
+        text: `文件「${file.name}」体积为 ${sizeMb.toFixed(1)} MB，超过单文件 300 MB 上限。建议打包前剔除 node_modules / .git / .venv，上传后再点击「沙箱安装依赖」。`
+      });
+      return;
+    }
     setUploadingPkg(true);
+    setUploadingLabel(`${file.name} (${sizeMb >= 1 ? `${sizeMb.toFixed(1)} MB` : `${(file.size / 1024).toFixed(0)} KB`})`);
     setNotice(null);
     try {
       const res = await apiFetch<{
@@ -398,6 +408,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
       });
     } finally {
       setUploadingPkg(false);
+      setUploadingLabel("");
     }
   };
 
@@ -1886,14 +1897,13 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
             <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-slate-500">
               支持 <code className="rounded bg-slate-100 px-1 font-mono">.zip</code>、
               <code className="rounded bg-slate-100 px-1 font-mono">.tar.gz / .tgz</code> 压缩包（含 Node.js / Python MCP 项目）或单文件{" "}
-              <code className="rounded bg-slate-100 px-1 font-mono">.js / .mjs / .py</code> 脚本（最大 50 MB）。
-              文件将严格隔离解压至 <code className="rounded bg-slate-100 px-1 font-mono">data/profiles/{user.id}/packages/</code>，
-              自动拦截路径穿越与符号链接，并在 Linux 服务器上运行于独立沙箱环境。
+              <code className="rounded bg-slate-100 px-1 font-mono">.js / .mjs / .py</code> 脚本（流式直写磁盘，单包最大 <strong>300 MB</strong>，自动跳过 <code className="font-mono">.git</code>）。
+              建议打包前剔除 <code className="font-mono">node_modules / .venv</code>，上传后支持一键「沙箱安装依赖」。
             </p>
             <div className="mt-4 flex justify-center">
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#4D6BFE] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#3B57E8]">
                 <Upload className="h-4 w-4" />
-                {uploadingPkg ? "正在上传并安全解压…" : "选择文件上传（或拖拽到此处）"}
+                {uploadingPkg ? `正在流式上传并安全解压 ${uploadingLabel}…` : "选择文件上传（或拖拽到此处）"}
                 <input
                   type="file"
                   disabled={uploadingPkg}

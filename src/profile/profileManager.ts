@@ -14,8 +14,9 @@ import type {
 import { logger } from "../utils/logger.js";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{3,64}$/;
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB compressed upload
-const MAX_FILES_PER_PACKAGE = 6000;
+const MAX_UPLOAD_MB = Math.max(50, Number(process.env.PROFILE_MAX_UPLOAD_MB) || 300);
+export const MAX_PROFILE_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+const MAX_FILES_PER_PACKAGE = 35_000;
 const INSTALL_TIMEOUT_MS = 120_000;
 
 const ALLOWED_STANDARD_STDIO_COMMANDS = new Set([
@@ -81,8 +82,8 @@ function sanitizeArchiveEntryPath(rawEntry: string): string | null {
       throw new Error(`压缩包包含危险路径穿越条目: ${rawEntry}`);
     }
   }
-  // Ignore macOS AppleDouble junk directories
-  if (parts[0] === "__MACOSX") return null;
+  // Ignore macOS AppleDouble junk and bulky .git metadata directories
+  if (parts[0] === "__MACOSX" || parts.includes(".git")) return null;
   return parts.join("/");
 }
 
@@ -341,30 +342,42 @@ export class ProfileManager {
   /**
    * Uploads and safely extracts a user's MCP package (`.zip`, `.tar.gz`/`.tgz`, or single `.js`/`.mjs`/`.cjs`/`.py`)
    * into their strictly isolated profile directory, blocking Zip-Slip, symlinks, and quota overflows.
+   * Accepts a disk `filePath` (preferred for low-RAM streaming on 2c2g Linux servers) or an in-memory `buffer`.
    */
   async uploadAndExtractPackage(params: {
     userId: string;
     originalFileName: string;
-    buffer: Buffer;
+    filePath?: string;
+    buffer?: Buffer;
     quotaBytes: number;
   }): Promise<ProfilePackageRecord> {
-    const { userId, buffer, quotaBytes } = params;
+    const { userId, filePath, buffer, quotaBytes } = params;
     const rawName = path.basename(params.originalFileName || "mcp-package.zip").replace(/[^\w.\-\u4e00-\u9fff]+/g, "_");
     const lowerName = rawName.toLowerCase();
 
-    if (!buffer || buffer.length === 0) {
+    const uploadSizeBytes = filePath
+      ? (fs.existsSync(filePath) ? fs.statSync(filePath).size : 0)
+      : (buffer?.length ?? 0);
+
+    if (uploadSizeBytes <= 0) {
       throw new Error("上传的文件为空");
     }
-    if (buffer.length > MAX_UPLOAD_BYTES) {
-      throw new Error(`单个上传文件不能超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB`);
+    if (uploadSizeBytes > MAX_PROFILE_UPLOAD_BYTES) {
+      throw new Error(
+        `单个上传文件不能超过 ${MAX_UPLOAD_MB} MB（当前 ${(uploadSizeBytes / (1024 * 1024)).toFixed(
+          1
+        )} MB）。建议压缩前剔除 node_modules / .venv，上传后可使用「沙箱安装依赖」`
+      );
     }
 
     const usedBytes = this.getStorageUsageBytes(userId);
-    if (usedBytes + buffer.length > quotaBytes) {
+    if (usedBytes + uploadSizeBytes > quotaBytes) {
       throw new Error(
-        `Profile 托管存储空间不足（已用 ${(usedBytes / (1024 * 1024)).toFixed(1)} MB / 配额 ${Math.round(
+        `Profile 托管存储空间不足（已用 ${(usedBytes / (1024 * 1024)).toFixed(1)} MB + 本次 ${(
+          uploadSizeBytes / (1024 * 1024)
+        ).toFixed(1)} MB > 配额 ${Math.round(
           quotaBytes / (1024 * 1024)
-        )} MB），请清理旧包或升级专业版（500 MB 配额）`
+        )} MB），请清理旧包、排除 node_modules 后再上传，或升级专业版（1024 MB 配额）`
       );
     }
 
@@ -389,13 +402,18 @@ export class ProfileManager {
     fs.mkdirSync(pkgDir, { recursive: true, mode: process.platform === "linux" ? 0o700 : undefined });
 
     const remainingQuota = Math.max(1024 * 1024, quotaBytes - usedBytes);
-    const maxExtractedBytes = Math.min(remainingQuota, 200 * 1024 * 1024);
+    const maxExtractedBytes = Math.min(remainingQuota, 1024 * 1024 * 1024);
 
     try {
       if (format === "script") {
-        fs.writeFileSync(path.join(pkgDir, rawName), buffer);
+        const dest = path.join(pkgDir, rawName);
+        if (filePath) {
+          fs.copyFileSync(filePath, dest);
+        } else {
+          fs.writeFileSync(dest, buffer!);
+        }
       } else if (format === "zip") {
-        const zip = new AdmZip(buffer);
+        const zip = filePath ? new AdmZip(filePath) : new AdmZip(buffer!);
         const entries = zip.getEntries();
         let extractedFiles = 0;
         let extractedBytes = 0;
@@ -412,13 +430,17 @@ export class ProfileManager {
 
           extractedFiles += 1;
           if (extractedFiles > MAX_FILES_PER_PACKAGE) {
-            throw new Error(`压缩包内文件数超过上限 (${MAX_FILES_PER_PACKAGE})`);
+            throw new Error(
+              `压缩包内文件数超过上限 (${MAX_FILES_PER_PACKAGE.toLocaleString()})，请打包前剔除 node_modules / .venv 后上传再点「沙箱安装依赖」`
+            );
           }
           const data = entry.getData();
           extractedBytes += data.length;
           if (extractedBytes > maxExtractedBytes) {
             throw new Error(
-              `解压后体积超出您的 Profile 剩余存储配额 (${Math.round(maxExtractedBytes / (1024 * 1024))} MB)`
+              `解压后体积超出您的 Profile 剩余存储配额 (${Math.round(
+                maxExtractedBytes / (1024 * 1024)
+              )} MB)，请打包前剔除 node_modules / 大型二进制，或升级专业版（1024 MB 配额）`
             );
           }
 
@@ -430,9 +452,13 @@ export class ProfileManager {
           fs.writeFileSync(destPath, data);
         }
       } else {
-        // .tar.gz / .tgz / .tar extraction via temp file with strict filter (no symlinks, no traversal)
-        const tmpArchive = path.join(this.ensureUserProfileDirs(userId).tmpDir, `${packageId}_upload.tar`);
-        fs.writeFileSync(tmpArchive, buffer);
+        // .tar.gz / .tgz / .tar extraction via disk file with strict filter (no symlinks, no traversal)
+        const tmpArchive =
+          filePath ?? path.join(this.ensureUserProfileDirs(userId).tmpDir, `${packageId}_upload.tar`);
+        const shouldRemoveTmp = !filePath;
+        if (!filePath && buffer) {
+          fs.writeFileSync(tmpArchive, buffer);
+        }
         let extractedFiles = 0;
         let extractedBytes = 0;
         try {
@@ -459,7 +485,7 @@ export class ProfileManager {
             }
           });
         } finally {
-          if (fs.existsSync(tmpArchive)) fs.unlinkSync(tmpArchive);
+          if (shouldRemoveTmp && fs.existsSync(tmpArchive)) fs.unlinkSync(tmpArchive);
         }
       }
 

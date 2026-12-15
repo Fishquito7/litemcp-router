@@ -17,11 +17,11 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanSpec
     badge: "≤ 50 个挂载工具",
     monthlyPriceYuan: 7.9,
     maxMountedTools: 50,
-    storageQuotaMb: 100,
+    storageQuotaMb: 250,
     description: "适合个人开发者与轻量 Agent 工作流，支持 50 个以内自有 MCP 工具挂载",
     features: [
       "支持挂载 ≤ 50 个个人 MCP 工具（含 stdio / HTTP / OAuth）",
-      "独立隔离用户 Profile 沙箱 + 100 MB 上传包托管空间",
+      "独立隔离用户 Profile 沙箱 + 250 MB 上传包托管空间",
       "订阅期内无限次语义路由与工具调用（¥0 按次调用费）",
       "Prefix KV-Cache 冻结保护 + 出向 JMESPath / 自动分页裁剪"
     ]
@@ -32,11 +32,11 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanSpec
     badge: "> 50 个挂载工具",
     monthlyPriceYuan: 16.6,
     maxMountedTools: null,
-    storageQuotaMb: 500,
+    storageQuotaMb: 1024,
     description: "适合重度多服务集成与百级工具池（如 REA / GitHub 等大型 MCP 组合挂载）",
     features: [
       "突破 50 工具限制，支持 > 50 个个人 MCP 工具（不限数量）",
-      "独立隔离用户 Profile 沙箱 + 500 MB 上传包托管空间",
+      "独立隔离用户 Profile 沙箱 + 1024 MB (1 GB) 上传包托管空间",
       "订阅期内无限次语义路由与工具调用（¥0 按次调用费）",
       "百级工具向量磁盘缓存 + 毫秒级语义预热与全量用量统计"
     ]

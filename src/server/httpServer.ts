@@ -16,6 +16,7 @@ import {
   toNativeMcpToolSchema
 } from "../optimizer/tokenLedger.js";
 import { inspectLocalStdioDirectory } from "../pool/stdioResolver.js";
+import { MAX_PROFILE_UPLOAD_BYTES } from "../profile/profileManager.js";
 import type {
   CustomServerAuthConfig,
   CustomServerTransport,
@@ -899,45 +900,107 @@ export async function createHttpGatewayServer(options: {
     }
   });
 
-  const rawPackageUploadParser = express.raw({
-    type: () => true,
-    limit: "52mb"
-  });
+  app.post("/api/profile/packages/upload", auth.requireUser, async (req, res) => {
+    const authReq = req as AuthenticatedRequest;
+    const uid = authReq.authUser!.id;
+    const rawHeaderName = req.header("x-file-name") || String(req.query.filename || "mcp-package.zip");
+    let fileName = rawHeaderName;
+    try {
+      fileName = decodeURIComponent(rawHeaderName);
+    } catch {
+      // keep raw header if not URI-encoded
+    }
 
-  app.post(
-    "/api/profile/packages/upload",
-    auth.requireUser,
-    rawPackageUploadParser,
-    async (req, res) => {
+    const declaredLen = Number(req.header("content-length") || 0);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_PROFILE_UPLOAD_BYTES) {
+      res.status(413).json({
+        ok: false,
+        error: `上传文件体积 (${(declaredLen / (1024 * 1024)).toFixed(1)} MB) 超过单文件上限 ${Math.round(
+          MAX_PROFILE_UPLOAD_BYTES / (1024 * 1024)
+        )} MB。建议打包前剔除 node_modules / .git / .venv，上传后可使用「沙箱安装依赖」。`
+      });
+      return;
+    }
+
+    const dirs = runtime.profiles.ensureUserProfileDirs(uid);
+    const tmpUploadPath = path.join(dirs.tmpDir, `upload_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.bin`);
+
+    try {
+      // Stream directly to disk (constant low RAM footprint even for 200MB+ zips on 2c2g Linux servers)
+      await new Promise<void>((resolve, reject) => {
+        const ws = fs.createWriteStream(tmpUploadPath);
+        let received = 0;
+        let settled = false;
+
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          ws.destroy();
+          reject(err);
+        };
+
+        req.on("data", (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > MAX_PROFILE_UPLOAD_BYTES) {
+            req.pause();
+            fail(
+              new Error(
+                `上传文件超过单文件上限 ${Math.round(
+                  MAX_PROFILE_UPLOAD_BYTES / (1024 * 1024)
+                )} MB。建议打包前剔除 node_modules / .git / .venv 后重新上传。`
+              )
+            );
+            return;
+          }
+          if (!ws.write(chunk)) {
+            req.pause();
+            ws.once("drain", () => {
+              if (!settled) req.resume();
+            });
+          }
+        });
+
+        req.on("aborted", () => fail(new Error("上传连接已中断")));
+        req.on("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
+        ws.on("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
+
+        req.on("end", () => {
+          if (settled) return;
+          ws.end(() => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          });
+        });
+      });
+
+      const quotaBytes = runtime.store.getUserStorageQuotaBytes(uid);
+      const pkg = await runtime.profiles.uploadAndExtractPackage({
+        userId: uid,
+        originalFileName: fileName,
+        filePath: tmpUploadPath,
+        quotaBytes
+      });
+      res.status(201).json({
+        ok: true,
+        package: { ...pkg, mountedServerIds: [] },
+        profile: buildProfileSummary(uid)
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = msg.includes("超过单文件上限") ? 413 : 400;
+      if (!res.headersSent) {
+        res.status(status).json({ ok: false, error: msg });
+      }
+    } finally {
       try {
-        const authReq = req as AuthenticatedRequest;
-        const uid = authReq.authUser!.id;
-        const rawHeaderName = req.header("x-file-name") || String(req.query.filename || "mcp-package.zip");
-        let fileName = rawHeaderName;
-        try {
-          fileName = decodeURIComponent(rawHeaderName);
-        } catch {
-          // keep raw header if not URI-encoded
-        }
-        const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const quotaBytes = runtime.store.getUserStorageQuotaBytes(uid);
-
-        const pkg = await runtime.profiles.uploadAndExtractPackage({
-          userId: uid,
-          originalFileName: fileName,
-          buffer: buf,
-          quotaBytes
-        });
-        res.status(201).json({
-          ok: true,
-          package: { ...pkg, mountedServerIds: [] },
-          profile: buildProfileSummary(uid)
-        });
-      } catch (err) {
-        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        if (fs.existsSync(tmpUploadPath)) fs.unlinkSync(tmpUploadPath);
+      } catch {
+        // ignore cleanup error
       }
     }
-  );
+  });
 
   app.post("/api/profile/packages/:pkgId/install", auth.requireUser, async (req, res) => {
     try {
@@ -1687,6 +1750,23 @@ ${ok ? "setTimeout(function(){ window.close(); }, 1200);" : ""}
       );
     });
   }
+
+  // Ensure /api/* errors ALWAYS return clean JSON instead of Express default HTML stack traces
+  app.use((err: unknown, req: express.Request, res: Response, next: express.NextFunction) => {
+    if (!req.path.startsWith("/api") && !req.path.startsWith("/mcp")) {
+      next(err);
+      return;
+    }
+    const e = err as { status?: number; statusCode?: number; type?: string; message?: string };
+    const status = e?.status || e?.statusCode || (e?.type === "entity.too.large" ? 413 : 500);
+    const msg =
+      e?.type === "entity.too.large"
+        ? "请求体体积超过上限，请缩小文件或剔除 node_modules / .git 后重试"
+        : e?.message || "服务器内部错误";
+    if (!res.headersSent) {
+      res.status(status).json({ ok: false, error: msg });
+    }
+  });
 
   const host = options.host ?? process.env.HOST ?? "0.0.0.0";
   const requestedPort = options.port ?? Number(process.env.PORT ?? 3088);
