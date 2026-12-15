@@ -254,8 +254,10 @@ export default function App() {
           title="返回项目介绍页"
           className="flex items-center gap-1.5 text-left focus:outline-none"
         >
-          <span className="text-[20px] font-bold tracking-tight text-[#f9fafb]">litemcp</span>
-          <span className="rounded-[4px] bg-[#f9fafb] px-1.5 py-[1px] text-[10px] font-bold leading-[14px] text-[#0f1115]">
+          <span className="whitespace-nowrap text-[17px] font-bold tracking-tight text-[#f9fafb]">
+            LiteMCP-Router
+          </span>
+          <span className="shrink-0 whitespace-nowrap rounded-[4px] bg-[#f9fafb] px-1.5 py-[1px] text-[10px] font-bold leading-[14px] text-[#0f1115]">
             开放平台
           </span>
         </button>
@@ -395,8 +397,10 @@ export default function App() {
           >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="text-base font-bold text-[#f9fafb]">litemcp</span>
-          <span className="rounded bg-[#f9fafb] px-1.5 py-[1px] text-[10px] font-bold text-[#0f1115]">
+          <span className="whitespace-nowrap text-[15px] font-bold tracking-tight text-[#f9fafb]">
+            LiteMCP-Router
+          </span>
+          <span className="shrink-0 whitespace-nowrap rounded bg-[#f9fafb] px-1.5 py-[1px] text-[10px] font-bold text-[#0f1115]">
             开放平台
           </span>
         </div>

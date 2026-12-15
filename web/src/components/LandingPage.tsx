@@ -47,8 +47,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <header className="sticky top-0 z-40 border-b border-white/[0.06] bg-[#151517]/85 backdrop-blur-md">
         <div className="mx-auto flex h-[64px] max-w-[1120px] items-center justify-between px-5 sm:px-8">
           <div className="flex items-center gap-2">
-            <span className="text-[20px] font-bold tracking-tight text-[#f9fafb]">litemcp</span>
-            <span className="rounded-[4px] bg-[#f9fafb] px-1.5 py-[1px] text-[10px] font-bold leading-[14px] text-[#0f1115]">
+            <span className="whitespace-nowrap text-[19px] font-bold tracking-tight text-[#f9fafb]">
+              LiteMCP-Router
+            </span>
+            <span className="shrink-0 whitespace-nowrap rounded-[4px] bg-[#f9fafb] px-1.5 py-[1px] text-[10px] font-bold leading-[14px] text-[#0f1115]">
               开放平台
             </span>
           </div>
@@ -142,17 +144,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           {/* 3 Impact Stat Cards */}
           <div className="mt-16 grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="ds-card px-6 py-5">
-              <div className="text-[13px] text-[#adb2b8]">首轮工具说明 Token 压减</div>
+              <div className="text-[13px] text-[#adb2b8]">首轮 MCP 工具说明 Token 压减</div>
               <div className="mt-2 flex items-baseline gap-2">
                 <span className="text-[34px] font-semibold tracking-tight text-[#4ed17e] tabular-nums">
-                  98%+
+                  ≈ 600
                 </span>
-                <span className="text-[13px] text-[#81858c] tabular-nums">
-                  40,000+ → 约 600 Token
-                </span>
+                <span className="text-[18px] font-semibold text-[#4ed17e]">Token</span>
+                <span className="text-[13px] text-[#81858c]">恒定封顶</span>
               </div>
               <p className="mt-2 text-[13px] leading-relaxed text-[#adb2b8]">
-                200+ 工具不再全量塞进对话，首轮就能省下绝大部分无效输入开销。
+                无论挂载几十还是上百个 MCP 工具，都不再全量塞进对话，首轮恒定压缩在约 600 Token，挂得越多省得越多。
               </p>
             </div>
 

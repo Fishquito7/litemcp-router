@@ -71,8 +71,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       {/* DeepSeek Dark Wordmark Header */}
       <div className="mb-8 flex flex-col items-center text-center">
         <div className="flex items-center gap-2">
-          <span className="text-[28px] font-bold tracking-tight text-[#f9fafb]">litemcp</span>
-          <span className="rounded-[5px] bg-[#f9fafb] px-2 py-0.5 text-[11px] font-bold text-[#0f1115]">
+          <span className="whitespace-nowrap text-[26px] font-bold tracking-tight text-[#f9fafb]">
+            LiteMCP-Router
+          </span>
+          <span className="shrink-0 whitespace-nowrap rounded-[5px] bg-[#f9fafb] px-2 py-0.5 text-[11px] font-bold text-[#0f1115]">
             开放平台
           </span>
         </div>
