@@ -41,7 +41,6 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [bannerVisible, setBannerVisible] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   const handleLogout = useCallback(() => {
@@ -246,12 +245,12 @@ export default function App() {
           >
             <Tag className="h-[17px] w-[17px] shrink-0 text-[#81858c]" />
             <span className="truncate">产品定价</span>
-            <span className="ml-auto font-mono text-[11px] text-[#81858c]">
+            <span className="ml-auto text-[12px] text-[#adb2b8]">
               {user.subscription?.planId === "pro" ? "Pro" : "Starter"}
             </span>
           </button>
 
-          <div className="flex h-[34px] items-center gap-2 px-4 text-[12px] text-[#81858c]">
+          <div className="flex h-[34px] items-center gap-2 px-4 text-[12px] text-[#adb2b8]">
             <Radio
               className={`h-3.5 w-3.5 shrink-0 ${
                 sseConnected ? "animate-pulse text-[#22c55e]" : "text-[#81858c]"
@@ -261,7 +260,7 @@ export default function App() {
               {sseConnected ? "实时计费流在线" : "正在连接遥测…"}
             </span>
             {overview && (
-              <span className="ml-auto font-mono text-[11px] text-[#81858c]">
+              <span className="ml-auto text-[12px] text-[#adb2b8] tabular-nums">
                 {overview.tokens.totalToolsRegistered} 工具
               </span>
             )}
@@ -281,12 +280,12 @@ export default function App() {
                 {user.displayName}
               </span>
               {user.role === "admin" && (
-                <span className="ds-tag-info rounded px-1 py-[1px] text-[9px] font-semibold">
+                <span className="ds-tag-info rounded px-1 py-[1px] text-[10px] font-semibold">
                   ADMIN
                 </span>
               )}
             </div>
-            <div className="truncate font-mono text-[11px] text-[#adb2b8] tabular-nums">
+            <div className="truncate text-[12px] text-[#adb2b8] tabular-nums">
               ¥{user.balanceYuan.toFixed(2)} CNY
             </div>
           </div>
@@ -306,33 +305,6 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-[#151517] text-[#f9fafb]">
-      {/* DeepSeek Signature Top Blue Info Banner (.ds-banner--info, 41px) */}
-      {bannerVisible && (
-        <div className="sticky top-0 z-30 flex min-h-[41px] items-center justify-center bg-[#3b82f6] px-4 py-2 text-[13px] leading-[22px] text-white">
-          <div className="flex-1 text-center">
-            <span>
-              LiteMCP-Router 双栈语义路由网关已就绪
-              {overview
-                ? ` · 当前索引 ${overview.tokens.totalToolsRegistered} 个工具 · 嵌入模型 ${overview.gateway.embedModel} · 前缀冻结 100% 保 KV-Cache。`
-                : " · 支持独立 Profile MCP 包托管、远程 HTTP/OAuth 2.1 接入与双语语义路由。"}
-            </span>
-            <button
-              onClick={() => setConnectOpen(true)}
-              className="ml-1.5 font-medium text-white underline underline-offset-2 hover:opacity-90"
-            >
-              点击查看接入指南
-            </button>
-          </div>
-          <button
-            onClick={() => setBannerVisible(false)}
-            aria-label="关闭通知栏"
-            className="ml-2 shrink-0 rounded-md p-1 text-white/90 transition-colors hover:bg-white/15 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
       {/* Mobile Top Bar (only on < lg screens) */}
       <div className="flex items-center justify-between border-b border-white/[0.06] bg-[#1b1b1c] px-4 py-2.5 lg:hidden">
         <div className="flex items-center gap-2.5">
@@ -360,11 +332,7 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         {/* Desktop Fixed Left Sidebar (260px, #1b1b1c) */}
         <aside className="hidden w-[260px] shrink-0 bg-[#1b1b1c] lg:block">
-          <div
-            className={`sticky ${
-              bannerVisible ? "top-[41px] h-[calc(100vh-41px)]" : "top-0 h-screen"
-            }`}
-          >
+          <div className="sticky top-0 h-screen">
             {renderSidebarContent()}
           </div>
         </aside>

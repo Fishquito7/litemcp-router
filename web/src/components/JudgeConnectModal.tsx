@@ -108,7 +108,7 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
                 {copiedId === "url" ? "已复制" : "复制 URL"}
               </button>
             </div>
-            <div className="ds-code-block px-3.5 py-2.5 text-xs font-medium text-[#679efe]">
+            <div className="ds-code-block px-3.5 py-2.5 text-[13px] font-medium text-[#679efe]">
               {mcpUrl}
             </div>
           </div>
@@ -124,7 +124,7 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
                 {copiedId === "cursor" ? "已复制" : "复制 JSON"}
               </button>
             </div>
-            <pre className="ds-code-block overflow-x-auto p-3.5 text-xs text-[#4ed17e]">
+            <pre className="ds-code-block overflow-x-auto p-3.5 text-[12.5px] leading-relaxed text-[#4ed17e]">
               {cursorConfig}
             </pre>
           </div>
@@ -142,7 +142,7 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
                   {copiedId === "stdio" ? "已复制" : "复制"}
                 </button>
               </div>
-              <pre className="ds-code-block overflow-x-auto p-3 text-[11px] text-[#cfd3d6]">
+              <pre className="ds-code-block overflow-x-auto p-3 text-[12px] leading-relaxed text-[#cfd3d6]">
                 {stdioConfig}
               </pre>
             </div>
@@ -156,7 +156,7 @@ export const JudgeConnectModal: React.FC<JudgeConnectModalProps> = ({
                   {copiedId === "curl" ? "已复制" : "复制"}
                 </button>
               </div>
-              <pre className="ds-code-block overflow-x-auto p-3 text-[10px] leading-relaxed text-[#f7ad31]">
+              <pre className="ds-code-block overflow-x-auto p-3 text-[11.5px] leading-relaxed text-[#f7ad31]">
                 {curlCmd}
               </pre>
             </div>

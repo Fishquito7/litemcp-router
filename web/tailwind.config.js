@@ -4,13 +4,30 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"Inter"', '"PingFang SC"', '"Microsoft YaHei"', "system-ui", "sans-serif"],
-        mono: ['"JetBrains Mono"', '"Fira Code"', "ui-monospace", "SFMono-Regular", "monospace"]
+        sans: [
+          '"Inter"',
+          '"PingFang SC"',
+          '"Microsoft YaHei UI"',
+          '"Microsoft YaHei"',
+          '"Segoe UI"',
+          "system-ui",
+          "-apple-system",
+          "sans-serif"
+        ],
+        mono: [
+          '"Cascadia Mono"',
+          '"Consolas"',
+          '"SFMono-Regular"',
+          '"Menlo"',
+          '"Microsoft YaHei UI"',
+          '"Microsoft YaHei"',
+          "sans-serif"
+        ]
       },
       colors: {
-        canvas: "#070b14",
-        panel: "#0f172a",
-        panelAlt: "#131d33"
+        canvas: "#151517",
+        panel: "#1b1b1c",
+        panelAlt: "#353638"
       }
     }
   },

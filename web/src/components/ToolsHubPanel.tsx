@@ -1215,7 +1215,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
         <div className="ds-card px-5 py-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3 text-xs">
-              <span className="ds-tag-info inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 font-mono font-medium">
+              <span className="ds-tag-info inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 font-medium">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Profile: {profile.profileId}
               </span>
@@ -1224,7 +1224,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   ? "Linux Namespace (bwrap) 强隔离"
                   : `Profile 沙箱隔离 (${profile.platform})`}
               </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[#cfd3d6]">
+              <span className="inline-flex items-center gap-1.5 text-[#cfd3d6]">
                 <Crown className="h-3.5 w-3.5 text-[#f59e0b]" />
                 工具配额：{profile.toolQuota.mountedToolsCount} /{" "}
                 {profile.toolQuota.maxMountedTools ?? "不限"}
@@ -1237,7 +1237,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   </button>
                 )}
               </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[#adb2b8]">
+              <span className="inline-flex items-center gap-1.5 text-[#adb2b8]">
                 <HardDrive className="h-3.5 w-3.5 text-[#81858c]" />
                 空间：{(profile.storage.usedBytes / (1024 * 1024)).toFixed(1)} /{" "}
                 {Math.round(profile.storage.quotaBytes / (1024 * 1024))} MB（
@@ -1270,7 +1270,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           >
             <Lock className="h-3.5 w-3.5" />
             已挂载 MCP
-            <span className="rounded-full bg-white/[0.1] px-1.5 font-mono text-[11px] text-[#cfd3d6]">
+            <span className="rounded-full bg-white/[0.1] px-1.5 text-[11px] text-[#cfd3d6]">
               {customServers.length}
             </span>
           </button>
@@ -1282,7 +1282,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           >
             <FolderArchive className="h-3.5 w-3.5" />
             上传 MCP 包到 Profile
-            <span className="rounded-full bg-white/[0.1] px-1.5 font-mono text-[11px] text-[#cfd3d6]">
+            <span className="rounded-full bg-white/[0.1] px-1.5 text-[11px] text-[#cfd3d6]">
               {profile?.packages.length ?? 0}
             </span>
           </button>
@@ -1294,7 +1294,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           >
             <Server className="h-3.5 w-3.5" />
             内置演示库
-            <span className="rounded-full bg-white/[0.1] px-1.5 font-mono text-[11px] text-[#cfd3d6]">
+            <span className="rounded-full bg-white/[0.1] px-1.5 text-[11px] text-[#cfd3d6]">
               {packs?.totalTools ?? 0}
             </span>
           </button>
@@ -1304,7 +1304,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
           <div className="flex items-center gap-3 text-xs text-[#adb2b8]">
             <span>
               已启用私有工具：
-              <strong className="font-mono text-[#f9fafb]">{totalCustomTools}</strong> 个
+              <strong className="text-[#f9fafb]">{totalCustomTools}</strong> 个
             </span>
             <button
               onClick={() => void loadCustomServers()}
@@ -1443,16 +1443,16 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             )}
                           </span>
                           <h3 className="text-[15px] font-semibold text-[#f9fafb]">{srv.name}</h3>
-                          <span className="rounded-md bg-[#232324] px-2 py-0.5 font-mono text-[11px] text-[#cfd3d6]">
+                          <span className="rounded-md bg-[#232324] px-2 py-0.5 text-[11px] text-[#cfd3d6]">
                             {srv.slug}__*
                           </span>
                           {srv.packageId && (
-                            <span className="ds-tag-info inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 font-mono text-[10px] font-medium">
+                            <span className="ds-tag-info inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[10px] font-medium">
                               <Package className="h-2.5 w-2.5" />
                               Profile 包托管
                             </span>
                           )}
-                          <span className="ds-tag-neutral rounded-[4px] px-2 py-0.5 font-mono text-[10px] font-medium uppercase">
+                          <span className="ds-tag-neutral rounded-[4px] px-2 py-0.5 text-[10px] font-medium uppercase">
                             {srv.transport === "stdio"
                               ? "STDIO"
                               : srv.httpProtocol === "sse"
@@ -1532,7 +1532,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
 
                         <p className="mt-1.5 text-xs text-[#adb2b8]">{srv.description}</p>
 
-                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[#81858c]">
+                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#81858c]">
                           <span className="max-w-md truncate text-[#cfd3d6]">
                             {srv.transport === "stdio"
                               ? `$ ${srv.command} ${(srv.args ?? []).join(" ")}`
@@ -1703,11 +1703,11 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                       <div className="flex flex-wrap items-center justify-between gap-2">
                                         <div className="min-w-0 flex-1">
                                           <div className="flex flex-wrap items-center gap-1.5">
-                                            <span className="font-mono font-semibold text-[#679efe]">
+                                            <span className="font-semibold text-[#679efe]">
                                               {tool.toolId}
                                             </span>
                                             {tool.requiredParams && tool.requiredParams.length > 0 && (
-                                              <span className="rounded bg-[#2c2c2e] px-1.5 py-0.5 font-mono text-[10px] text-[#adb2b8]">
+                                              <span className="rounded bg-[#2c2c2e] px-1.5 py-0.5 text-[10px] text-[#adb2b8]">
                                                 req: {tool.requiredParams.join(", ")}
                                               </span>
                                             )}
@@ -1742,7 +1742,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                               value={testArgsJson}
                                               onChange={(e) => setTestArgsJson(e.target.value)}
                                               placeholder='输入工具 JSON 参数，例如 {"message": "hello"}'
-                                              className="ds-input flex-1 !bg-[#1b1b1c] p-2 font-mono text-[11px]"
+                                              className="ds-input flex-1 !bg-[#1b1b1c] p-2 text-[11px]"
                                             />
                                             <button
                                               onClick={() => void handleRunCustomToolTest(tool.toolId)}
@@ -1753,7 +1753,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                             </button>
                                           </div>
                                           {testOutput && (
-                                            <pre className="ds-code-block max-h-48 overflow-auto p-3 text-[11px] text-[#4ed17e]">
+                                            <pre className="ds-code-block max-h-48 overflow-auto p-3 text-[12.5px] leading-relaxed text-[#4ed17e]">
                                               {testOutput}
                                             </pre>
                                           )}
@@ -1846,7 +1846,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     挂载 Profile 包：{mountingPkg.originalFileName}
                   </h3>
                   <p className="mt-0.5 text-[11px] text-[#adb2b8]">
-                    包 ID：<span className="font-mono text-[#cfd3d6]">{mountingPkg.id}</span> ·
+                    包 ID：<span className="text-[#cfd3d6]">{mountingPkg.id}</span> ·
                     沙箱根目录自动绑定，无需填写宿主机绝对路径
                   </p>
                 </div>
@@ -1878,7 +1878,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     type="text"
                     value={mountForm.slug}
                     onChange={(e) => setMountForm({ ...mountForm, slug: e.target.value })}
-                    className="ds-input px-3 py-2 font-mono text-xs"
+                    className="ds-input px-3 py-2 text-xs"
                   />
                 </div>
                 <div>
@@ -1908,7 +1908,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     value={mountForm.command}
                     onChange={(e) => setMountForm({ ...mountForm, command: e.target.value })}
                     placeholder="node / python3"
-                    className="ds-input px-3 py-2 font-mono text-xs"
+                    className="ds-input px-3 py-2 text-xs"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -1920,7 +1920,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     value={mountForm.argsText}
                     onChange={(e) => setMountForm({ ...mountForm, argsText: e.target.value })}
                     placeholder="dist/index.js"
-                    className="ds-input px-3 py-1.5 font-mono text-xs"
+                    className="ds-input px-3 py-1.5 text-xs"
                   />
                 </div>
               </div>
@@ -1934,7 +1934,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                   value={mountForm.envText}
                   onChange={(e) => setMountForm({ ...mountForm, envText: e.target.value })}
                   placeholder={"API_TOKEN=xxx\nLOG_LEVEL=info"}
-                  className="ds-input px-3 py-1.5 font-mono text-xs"
+                  className="ds-input px-3 py-1.5 text-xs"
                 />
               </div>
 
@@ -1960,7 +1960,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
               <h3 className="text-[15px] font-semibold text-[#f9fafb]">
                 我的 Profile 已上传 MCP 包（仅当前账号隔离可见）
               </h3>
-              <span className="font-mono text-xs text-[#81858c]">
+              <span className="text-xs text-[#81858c]">
                 共 {profile?.packages.length ?? 0} 个包
               </span>
             </div>
@@ -1983,10 +1983,10 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           <span className="font-semibold text-[#f9fafb]">
                             {pkg.originalFileName}
                           </span>
-                          <span className="rounded bg-[#2c2c2e] px-1.5 py-0.5 font-mono text-[10px] text-[#adb2b8]">
+                          <span className="rounded bg-[#2c2c2e] px-1.5 py-0.5 text-[10px] text-[#adb2b8]">
                             {pkg.id}
                           </span>
-                          <span className="ds-tag-info rounded-[4px] px-2 py-0.5 font-mono text-[10px] font-medium uppercase">
+                          <span className="ds-tag-info rounded-[4px] px-2 py-0.5 text-[10px] font-medium uppercase">
                             {pkg.runtime}
                           </span>
                           {pkg.needsDependencyInstall ? (
@@ -2004,7 +2004,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[#81858c]">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#81858c]">
                           <span className="text-[#cfd3d6]">
                             入口：{pkg.suggestedCommand} {pkg.suggestedArgs.join(" ") || "(待配置)"}
                           </span>
@@ -2125,7 +2125,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                       <p className="mt-1 text-xs text-[#adb2b8]">{pack.description}</p>
                     </div>
                     <div className="shrink-0 rounded-xl bg-[#232324] px-3 py-1.5 text-right">
-                      <div className="font-mono text-lg font-semibold text-[#679efe]">
+                      <div className="text-lg font-semibold text-[#679efe]">
                         {pack.toolCount}
                       </div>
                       <div className="text-[10px] text-[#81858c]">已索引工具</div>
@@ -2161,12 +2161,12 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     {srv.name}
                                   </span>
                                   {isReal && (
-                                    <span className="ds-tag-info rounded px-1.5 py-0.5 font-mono text-[10px] font-medium">
+                                    <span className="ds-tag-info rounded px-1.5 py-0.5 text-[10px] font-medium">
                                       REAL STDIO
                                     </span>
                                   )}
                                 </div>
-                                <div className="truncate font-mono text-[11px] text-[#81858c]">
+                                <div className="truncate text-[11px] text-[#81858c]">
                                   {srv.id} · {srv.toolCount} tools · 调用 {srv.callCount} 次
                                   {srv.pid ? ` · PID ${srv.pid}` : ""}
                                   {srv.wakeLatencyMs !== null ? ` · 唤醒 ${srv.wakeLatencyMs}ms` : ""}
@@ -2208,15 +2208,15 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     className="rounded-lg bg-[#1b1b1c] px-3 py-2 text-[11px]"
                                   >
                                     <div className="flex items-center justify-between gap-2">
-                                      <span className="font-mono font-semibold text-[#679efe]">
+                                      <span className="font-semibold text-[#679efe]">
                                         {t.toolId}
                                       </span>
-                                      <span className="shrink-0 font-mono text-[10px] font-medium text-[#4ed17e]">
+                                      <span className="shrink-0 text-[10px] font-medium text-[#4ed17e]">
                                         {t.rawSchemaTokens} → {t.distilledTokens} tok
                                       </span>
                                     </div>
                                     <div className="mt-0.5 text-[#cfd3d6]">{t.summaryZh}</div>
-                                    <div className="mt-1 truncate font-mono text-[10px] text-[#81858c]">
+                                    <div className="mt-1 truncate text-[12px] text-[#adb2b8]">
                                       {t.tsSignature}
                                     </div>
                                   </div>
@@ -2342,7 +2342,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                     value={jsonImportText}
                     onChange={(e) => setJsonImportText(e.target.value)}
                     placeholder={`{\n  "mcpServers": {\n    "my-github": {\n      "url": "https://api.githubcopilot.com/mcp/",\n      "headers": {\n        "Authorization": "Bearer ghp_xxxxx"\n      }\n    }\n  }\n}`}
-                    className="ds-input !bg-[#1b1b1c] p-3 font-mono text-xs"
+                    className="ds-input !bg-[#1b1b1c] p-3 text-xs"
                   />
                   {formError && (
                     <div className="ds-tag-error rounded-xl px-3 py-2 text-xs">{formError}</div>
@@ -2396,7 +2396,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                         value={form.slug}
                         onChange={(e) => setForm({ ...form, slug: e.target.value })}
                         placeholder="例如：my_github（工具将命名为 my_github__xxx）"
-                        className="ds-input px-3 py-2 font-mono text-xs"
+                        className="ds-input px-3 py-2 text-xs"
                       />
                     </div>
                   </div>
@@ -2440,7 +2440,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                           <Package className="h-3.5 w-3.5 shrink-0" />
                           <span>
                             已绑定 Profile 沙箱包{" "}
-                            <code className="font-mono font-semibold">
+                            <code className="font-semibold">
                               {editingServer.packageId}
                             </code>
                             （工作目录已自动锁定至该包沙箱根目录）
@@ -2459,7 +2459,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             value={form.command}
                             onChange={(e) => setForm({ ...form, command: e.target.value })}
                             placeholder="node / python3"
-                            className="ds-input !bg-[#1b1b1c] px-3 py-2 font-mono text-xs"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 text-xs"
                           />
                         </div>
                         <div className="sm:col-span-2">
@@ -2471,7 +2471,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             value={form.argsText}
                             onChange={(e) => setForm({ ...form, argsText: e.target.value })}
                             placeholder={"dist/index.js"}
-                            className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                           />
                         </div>
                       </div>
@@ -2491,7 +2491,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               value={form.cwd}
                               onChange={(e) => setForm({ ...form, cwd: e.target.value })}
                               placeholder="默认使用沙箱工作目录"
-                              className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                              className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                             />
                           </div>
                         )}
@@ -2505,7 +2505,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             max={1800}
                             value={form.idleTtlSec}
                             onChange={(e) => setForm({ ...form, idleTtlSec: e.target.value })}
-                            className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                           />
                         </div>
                       </div>
@@ -2541,7 +2541,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, envRows: next });
                                 }}
                                 placeholder="ENV_KEY"
-                                className="ds-input w-2/5 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                className="ds-input w-2/5 !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                               />
                               <input
                                 type="text"
@@ -2552,7 +2552,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, envRows: next });
                                 }}
                                 placeholder="值"
-                                className="ds-input flex-1 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                className="ds-input flex-1 !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                               />
                               <button
                                 type="button"
@@ -2584,7 +2584,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                             value={form.url}
                             onChange={(e) => setForm({ ...form, url: e.target.value })}
                             placeholder="https://mcp.example.com/mcp"
-                            className="ds-input !bg-[#1b1b1c] px-3 py-2 font-mono text-xs"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 text-xs"
                           />
                         </div>
                         <div>
@@ -2638,7 +2638,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, headerRows: next });
                                 }}
                                 placeholder="X-Custom-Header"
-                                className="ds-input w-2/5 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                className="ds-input w-2/5 !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                               />
                               <input
                                 type="text"
@@ -2649,7 +2649,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   setForm({ ...form, headerRows: next });
                                 }}
                                 placeholder="值"
-                                className="ds-input flex-1 !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                className="ds-input flex-1 !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                               />
                               <button
                                 type="button"
@@ -2715,7 +2715,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 ? `已加密保存 (${editingServer.auth.bearerTokenMasked ?? "••••"})，留空则保持不变`
                                 : "输入下游 MCP 的 Bearer Token / API Key"
                             }
-                            className="ds-input !bg-[#1b1b1c] px-3 py-2 font-mono text-xs"
+                            className="ds-input !bg-[#1b1b1c] px-3 py-2 text-xs"
                           />
                         </div>
                         <div
@@ -2735,7 +2735,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               onChange={(e) =>
                                 setForm({ ...form, bearerHeaderName: e.target.value })
                               }
-                              className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                              className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
@@ -2747,7 +2747,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                               value={form.bearerPrefix}
                               onChange={(e) => setForm({ ...form, bearerPrefix: e.target.value })}
                               placeholder="Bearer"
-                              className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                              className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           {editingServer && form.transport === "stdio" && (
@@ -2761,7 +2761,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                 onChange={(e) =>
                                   setForm({ ...form, bearerEnvVar: e.target.value })
                                 }
-                                className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                               />
                             </div>
                           )}
@@ -2861,7 +2861,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     setForm({ ...form, oauthAuthorizationUrl: e.target.value })
                                   }
                                   placeholder="留空自动从 MCP 端点探测"
-                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                                 />
                               </div>
                             )}
@@ -2887,7 +2887,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     ? "https://auth.example.com/oauth/token"
                                     : "留空自动从 MCP 端点探测"
                                 }
-                                className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                                className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                               />
                             </div>
 
@@ -2909,7 +2909,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     setForm({ ...form, oauthClientId: e.target.value })
                                   }
                                   placeholder="留空自动动态注册，或手填预申请的 Client ID"
-                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                                 />
                               </div>
                               <div>
@@ -2935,7 +2935,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                       ? "已加密保存，留空保持不变"
                                       : "PKCE 公共客户端可留空"
                                   }
-                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 font-mono text-xs"
+                                  className="ds-input !bg-[#1b1b1c] px-3 py-1.5 text-xs"
                                 />
                               </div>
                             </div>
@@ -2950,7 +2950,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                   value={form.oauthScope}
                                   onChange={(e) => setForm({ ...form, oauthScope: e.target.value })}
                                   placeholder="mcp:tools read write"
-                                  className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                  className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                                 />
                               </div>
                               <div>
@@ -2966,7 +2966,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     onChange={(e) =>
                                       setForm({ ...form, oauthEnvVar: e.target.value })
                                     }
-                                    className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                    className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                                   />
                                 ) : (
                                   <input
@@ -2976,7 +2976,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                       setForm({ ...form, oauthAudience: e.target.value })
                                     }
                                     placeholder="可选目标资源标识"
-                                    className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 font-mono text-xs"
+                                    className="ds-input !bg-[#1b1b1c] px-2.5 py-1.5 text-xs"
                                   />
                                 )}
                               </div>
@@ -3005,7 +3005,7 @@ export const ToolsHubPanel: React.FC<ToolsHubPanelProps> = ({
                                     {copiedCallback ? "已复制" : "复制"}
                                   </button>
                                 </div>
-                                <div className="mt-1 break-all font-mono text-[#679efe]">
+                                <div className="mt-1 break-all text-[#679efe]">
                                   {callbackUrl}
                                 </div>
                               </div>

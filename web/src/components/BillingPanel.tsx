@@ -133,7 +133,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                 <span className="text-[24px] font-semibold text-[#f9fafb]">
                   {sub?.planId === "pro" ? "专业版 (Pro)" : "基础版 (Starter)"}
                 </span>
-                <span className="font-mono text-[16px] font-medium text-[#679efe]">
+                <span className="text-[16px] font-medium text-[#679efe]">
                   ¥{(sub?.monthlyPriceYuan ?? 7.9).toFixed(1)} / 月
                 </span>
               </div>
@@ -141,13 +141,13 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                 <span>有效期至：{formatDateCn(sub?.currentPeriodEnd)}</span>
                 <span>
                   已挂载工具：
-                  <strong className="font-mono text-[#f9fafb]">
+                  <strong className="text-[#f9fafb]">
                     {mountedTools} / {sub?.maxMountedTools ?? "不限"}
                   </strong>
                 </span>
                 <span>
                   Profile 存储：
-                  <strong className="font-mono text-[#f9fafb]">
+                  <strong className="text-[#f9fafb]">
                     {storageUsedMb.toFixed(1)} / {storageQuotaMb} MB
                   </strong>
                 </span>
@@ -159,7 +159,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                 <Sparkles className="h-3.5 w-3.5" />
                 路由已为您省下 LLM 成本
               </div>
-              <div className="mt-1 font-mono text-[20px] font-semibold tabular-nums text-[#f9fafb]">
+              <div className="mt-1 text-[20px] font-semibold tabular-nums text-[#f9fafb]">
                 ¥{liveUser.totalSavedYuan.toFixed(4)}
               </div>
               <div className="text-[11px] text-[#4ed17e]/90">
@@ -176,7 +176,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                   <Layers className="h-3.5 w-3.5 text-[#679efe]" />
                   挂载工具配额
                 </span>
-                <span className="font-mono text-[#adb2b8]">
+                <span className="text-[#adb2b8]">
                   {mountedTools} / {sub?.maxMountedTools ?? "∞"}
                 </span>
               </div>
@@ -202,7 +202,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                   <HardDrive className="h-3.5 w-3.5 text-[#4ed17e]" />
                   Profile 托管包空间
                 </span>
-                <span className="font-mono text-[#adb2b8]">
+                <span className="text-[#adb2b8]">
                   {storageUsedMb.toFixed(1)} / {storageQuotaMb} MB
                 </span>
               </div>
@@ -234,19 +234,19 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
             <div className="mt-3.5 space-y-1.5 text-xs text-[#adb2b8] tabular-nums">
               <div className="flex justify-between">
                 <span>注册体验金</span>
-                <span className="font-mono text-[#cfd3d6]">
+                <span className="text-[#cfd3d6]">
                   ¥{liveUser.grantedBalanceYuan.toFixed(2)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span>管理员充值</span>
-                <span className="font-mono text-[#cfd3d6]">
+                <span className="text-[#cfd3d6]">
                   ¥{liveUser.topupBalanceYuan.toFixed(2)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span>累计订阅支出</span>
-                <span className="font-mono text-[#f9fafb]">
+                <span className="text-[#f9fafb]">
                   ¥{liveUser.totalSpentYuan.toFixed(2)}
                 </span>
               </div>
@@ -303,7 +303,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                     )}
                   </div>
 
-                  <div className="mt-4 flex items-baseline gap-1 font-mono">
+                  <div className="mt-4 flex items-baseline gap-1 tabular-nums">
                     <span className="text-sm text-[#adb2b8]">¥</span>
                     <span className="text-[34px] font-semibold tracking-tight text-[#f9fafb] tabular-nums">
                       {plan.monthlyPriceYuan.toFixed(1)}
@@ -341,8 +341,9 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
       {/* Transactions Ledger — DeepSeek Embedded Table */}
       <div>
         <h2 className="mb-3 text-[16px] font-semibold text-[#f9fafb]">订阅与额度变动流水</h2>
-        <div className="ds-table-wrap overflow-x-auto">
-          <table className="ds-table">
+        <div className="ds-table-wrap">
+          <div className="ds-table-scroll max-h-[340px]">
+            <table className="ds-table">
             <thead>
               <tr>
                 <th>时间</th>
@@ -363,7 +364,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
               ) : (
                 (billing?.transactions ?? []).map((tx) => (
                   <tr key={tx.id}>
-                    <td className="whitespace-nowrap font-mono text-[12px] text-[#adb2b8]">
+                    <td className="whitespace-nowrap text-[12px] text-[#adb2b8]">
                       {new Date(tx.createdAt).toLocaleString()}
                     </td>
                     <td className="whitespace-nowrap">
@@ -392,7 +393,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                     <td className="text-[#cfd3d6]">{tx.operator}</td>
                     <td className="text-[#cfd3d6]">{tx.memo}</td>
                     <td
-                      className={`text-right font-mono font-medium ${
+                      className={`text-right font-medium ${
                         tx.amountYuan > 0
                           ? "text-[#4ed17e]"
                           : tx.amountYuan < 0
@@ -402,7 +403,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                     >
                       {tx.amountYuan > 0 ? "+" : ""}¥{tx.amountYuan.toFixed(2)}
                     </td>
-                    <td className="text-right font-mono text-[#cfd3d6]">
+                    <td className="text-right text-[#cfd3d6]">
                       ¥{tx.balanceAfterYuan.toFixed(2)}
                     </td>
                   </tr>
@@ -410,6 +411,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
               )}
             </tbody>
           </table>
+          </div>
         </div>
       </div>
 

@@ -317,7 +317,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
             <span className="text-xs font-medium text-[#f25a5a]">方案 A · 传统全量挂载</span>
             <ShieldAlert className="h-4 w-4 text-[#f25a5a]" />
           </div>
-          <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
+          <div className="mt-2 text-[24px] font-medium tabular-nums text-[#f9fafb]">
             {result
               ? `${result.tokenAccounting.fullMountTurnTokens.toLocaleString()} tok`
               : `${fullTokens.toLocaleString()} tok`}
@@ -337,7 +337,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
             <span className="text-xs font-medium text-[#f7ad31]">方案 B · 朴素动态改 tools/list</span>
             <Layers className="h-4 w-4 text-[#f59e0b]" />
           </div>
-          <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
+          <div className="mt-2 text-[24px] font-medium tabular-nums text-[#f9fafb]">
             {result
               ? `${result.tokenAccounting.naiveDynamicTurnTokens.toLocaleString()} tok`
               : "跨轮破 KV-Cache"}
@@ -355,7 +355,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
             </span>
             <CheckCircle2 className="h-4 w-4 text-[#4ed17e]" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
+          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
             <span className="text-[24px] font-medium text-[#f9fafb]">
               {result
                 ? `${result.tokenAccounting.liteRouterTurnTokens.toLocaleString()} tok`
@@ -502,7 +502,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
               value={selectExpr}
               onChange={(e) => setSelectExpr(e.target.value)}
               placeholder='例如: items[:3].{id: order_id, amount: amount, reason: reason_code}'
-              className="ds-input flex-1 px-3 py-1.5 font-mono text-xs"
+              className="ds-input flex-1 px-3 py-1.5 text-xs"
             />
           </div>
         </form>
@@ -524,7 +524,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                     {result.routeTrace.embedModel || result.routeTrace.embedBackend}）
                   </span>
                 </div>
-                <span className="rounded-full bg-[#353638] px-2.5 py-0.5 font-mono text-[11px] text-[#cfd3d6]">
+                <span className="rounded-full bg-[#353638] px-2.5 py-0.5 text-[11px] text-[#cfd3d6]">
                   门槛 ≥ {(result.routeTrace.minConfidenceThreshold ?? 0.35).toFixed(2)} · 最高原始{" "}
                   {(result.routeTrace.topRawConfidence ?? 0).toFixed(2)}
                 </span>
@@ -559,10 +559,10 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#353638] font-mono text-[11px] font-semibold text-[#f9fafb]">
+                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#353638] text-[11px] font-semibold text-[#f9fafb]">
                               #{idx + 1}
                             </span>
-                            <span className="font-mono font-semibold text-[#679efe]">
+                            <span className="font-semibold text-[#679efe]">
                               {c.toolId}
                             </span>
                             {c.isCustom ? (
@@ -578,7 +578,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                           </div>
 
                           <div className="flex flex-wrap items-center gap-3">
-                            <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                            <div className="flex items-center gap-2 text-[11px] tabular-nums">
                               <span className="text-[#81858c]">
                                 cos {c.vectorScore.toFixed(3)} · bm25 {c.bm25Score.toFixed(0)}
                               </span>
@@ -625,7 +625,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                         <p className="mt-1.5 line-clamp-2 text-[11px] text-[#cfd3d6]">
                           {c.summaryZh}
                         </p>
-                        <div className="mt-1 truncate font-mono text-[10px] text-[#81858c]">
+                        <div className="mt-1 truncate text-[12px] text-[#adb2b8]">
                           {c.tsSignature}
                         </div>
 
@@ -637,7 +637,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                                 value={manualArgsJson}
                                 onChange={(e) => setManualArgsJson(e.target.value)}
                                 placeholder='输入该工具真实 JSON 参数，例如 {"owner":"...","repo":"..."}'
-                                className="ds-input flex-1 !bg-[#1b1b1c] p-2 font-mono text-[11px]"
+                                className="ds-input flex-1 !bg-[#1b1b1c] p-2 text-[11px]"
                               />
                               <button
                                 type="button"
@@ -649,7 +649,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                               </button>
                             </div>
                             {manualOutput && (
-                              <pre className="ds-code-block max-h-48 overflow-auto p-3 text-[11px] text-[#4ed17e]">
+                              <pre className="ds-code-block max-h-48 overflow-auto p-3 text-[12.5px] leading-relaxed text-[#4ed17e]">
                                 {manualOutput}
                               </pre>
                             )}
@@ -670,7 +670,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                     <Sparkles className="h-3.5 w-3.5" />
                     尾部软暴露紧凑签名（{result.routeTrace.renderedTokens} Tokens）
                   </span>
-                  <span className="ds-tag-success rounded-[6px] px-2 py-0.5 font-mono text-[10px] font-medium">
+                  <span className="ds-tag-success rounded-[6px] px-2 py-0.5 text-[10px] font-medium">
                     {result.strategy === "turn1_zero_rtt_preroute"
                       ? "Turn-1 Zero-RTT"
                       : "Turn-2+ KV-Cache Frozen"}
@@ -679,7 +679,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                 <div className="whitespace-pre-wrap text-xs leading-relaxed text-[#cfd3d6]">
                   {result.answer}
                 </div>
-                <pre className="ds-code-block max-h-44 overflow-auto p-3 text-[11px] text-[#4ed17e]">
+                <pre className="ds-code-block max-h-44 overflow-auto p-3 text-[12.5px] leading-relaxed text-[#4ed17e]">
                   {result.routeTrace.renderedBlock}
                 </pre>
               </div>
@@ -691,7 +691,7 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                     工具执行与出向裁剪载荷
                   </span>
                   {result.executedTool && (
-                    <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                    <div className="flex items-center gap-2 text-[11px] tabular-nums">
                       <span className="text-[#81858c]">
                         原始 {result.executedTool.rawOutputTokens.toLocaleString()} tok
                       </span>
@@ -708,19 +708,19 @@ export const ArenaCompare: React.FC<ArenaCompareProps> = ({ overview, onActivity
                 {result.executedTool ? (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono font-medium text-[#679efe]">
+                      <span className="font-medium text-[#679efe]">
                         {result.executedTool.toolId} @ {result.executedTool.serverId}
                       </span>
                       {result.executedTool.cursor && (
                         <button
                           onClick={() => void fetchNextPage()}
-                          className="ds-tag-info rounded-lg px-2.5 py-1 font-mono text-[11px] font-medium transition hover:brightness-110"
+                          className="ds-tag-info rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:brightness-110"
                         >
                           游标 {result.executedTool.cursor} 拉取第 2 页 →
                         </button>
                       )}
                     </div>
-                    <pre className="ds-code-block max-h-56 overflow-auto p-3 text-[11px] text-[#cfd3d6]">
+                    <pre className="ds-code-block max-h-56 overflow-auto p-3 text-[12.5px] leading-relaxed text-[#cfd3d6]">
                       {(() => {
                         try {
                           return JSON.stringify(

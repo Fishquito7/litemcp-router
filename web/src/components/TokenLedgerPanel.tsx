@@ -70,10 +70,10 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
               <span>入向 Schema 压缩率</span>
               <TrendingDown className="h-4 w-4 text-[#4ed17e]" />
             </div>
-            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#4ed17e]">
+            <div className="mt-2 text-[24px] font-medium tabular-nums text-[#4ed17e]">
               {tokens.inboundCompressionPct}%
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
+            <div className="mt-1 text-[11px] text-[#81858c]">
               {tokens.fullCatalogTokens.toLocaleString()} → {tokens.firstTurnProxyTokens} tok
             </div>
           </div>
@@ -83,10 +83,10 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
               <span>单工具 TS 蒸馏压缩</span>
               <Activity className="h-4 w-4 text-[#679efe]" />
             </div>
-            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#679efe]">
+            <div className="mt-2 text-[24px] font-medium tabular-nums text-[#679efe]">
               {tokens.schemaDistillationSavingsPct}%
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
+            <div className="mt-1 text-[11px] text-[#81858c]">
               均 {tokens.avgRawToolTokens} → {tokens.avgDistilledToolTokens} tok / tool
             </div>
           </div>
@@ -96,10 +96,10 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
               <span>{turns} 轮总省成本（含缓存）</span>
               <Coins className="h-4 w-4 text-[#f59e0b]" />
             </div>
-            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
+            <div className="mt-2 text-[24px] font-medium tabular-nums text-[#f9fafb]">
               {benchmark ? `${benchmark.totals.savingsVsFullPct}%` : "…"}
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
+            <div className="mt-1 text-[11px] text-[#81858c]">
               {benchmark
                 ? `¥${benchmark.totals.liteRouterRmb.toFixed(3)} vs ¥${benchmark.totals.fullMountRmb.toFixed(3)}`
                 : "计算中"}
@@ -111,10 +111,10 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
               <span>本地 Ajv 免费拦截</span>
               <ShieldCheck className="h-4 w-4 text-[#60b3fe]" />
             </div>
-            <div className="mt-2 font-mono text-[24px] font-medium tabular-nums text-[#f9fafb]">
+            <div className="mt-2 text-[24px] font-medium tabular-nums text-[#f9fafb]">
               {tokens.totalValidationIntercepts} 次
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#81858c]">
+            <div className="mt-1 text-[11px] text-[#81858c]">
               累计省 {tokens.totalSavedTokens.toLocaleString()} Tokens
             </div>
           </div>
@@ -197,7 +197,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                         textAnchor="end"
                         fill="#969696"
                         fontSize="11"
-                        fontFamily="monospace"
+                        fontFamily="var(--dsw-font-family)"
                       >
                         {val >= 1000 ? `${Math.round(val / 1000)}k` : val}
                       </text>
@@ -272,7 +272,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                           textAnchor="middle"
                           fill="#969696"
                           fontSize="11"
-                          fontFamily="monospace"
+                          fontFamily="var(--dsw-font-family)"
                         >
                           T{p.turn}
                         </text>
@@ -297,7 +297,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                     )}
                   </div>
 
-                  <div className="mt-3 space-y-2.5 font-mono tabular-nums">
+                  <div className="mt-3 space-y-2.5 tabular-nums">
                     <div>
                       <div className="text-[11px] text-[#f25a5a]">传统全量挂载</div>
                       <div className="text-sm font-semibold text-[#f9fafb]">
@@ -334,7 +334,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
 
                 <div className="mt-3 border-t border-white/[0.08] pt-2.5 text-[11px] text-[#adb2b8]">
                   对比朴素动态方案仍再省{" "}
-                  <span className="font-mono font-semibold text-[#60b3fe]">
+                  <span className="font-semibold text-[#60b3fe]">
                     {benchmark.totals.savingsVsNaivePct}%
                   </span>
                 </div>
@@ -348,9 +348,10 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
         <div>
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-[15px] font-semibold text-[#f9fafb]">实时 SSE 省 Token 遥测流</h3>
-            <span className="font-mono text-[11px] text-[#81858c]">最近 {events.length} 条</span>
+            <span className="text-[11px] text-[#81858c]">最近 {events.length} 条</span>
           </div>
-          <div className="ds-table-wrap overflow-x-auto">
+          <div className="ds-table-wrap">
+            <div className="ds-table-scroll max-h-[320px]">
             <table className="ds-table">
               <thead>
                 <tr>
@@ -363,7 +364,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                   <th>耗时</th>
                 </tr>
               </thead>
-              <tbody className="font-mono text-[12px] tabular-nums">
+              <tbody className="text-[13px] tabular-nums">
                 {events.slice(0, 10).map((evt) => (
                   <tr key={evt.id}>
                     <td className="whitespace-nowrap text-[#adb2b8]">
@@ -399,6 +400,7 @@ export const TokenLedgerPanel: React.FC<TokenLedgerPanelProps> = ({ tokens, even
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}

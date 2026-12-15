@@ -193,16 +193,16 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({
                       </span>
                     </div>
                   </td>
-                  <td className="font-mono text-[13px] tracking-[0.4px] text-[#cfd3d6]">
+                  <td className="text-[14px] tracking-[0.4px] text-[#cfd3d6] tabular-nums">
                     {k.keyPrefix}
                   </td>
-                  <td className="whitespace-nowrap text-[#cfd3d6]">
+                  <td className="whitespace-nowrap text-[#cfd3d6] tabular-nums">
                     {formatDateYmd(k.createdAt)}
                   </td>
-                  <td className="whitespace-nowrap text-[#cfd3d6]">
+                  <td className="whitespace-nowrap text-[#cfd3d6] tabular-nums">
                     {formatDateYmd(k.lastUsedAt)}
                   </td>
-                  <td className="text-right font-mono text-[#cfd3d6]">
+                  <td className="text-right text-[#cfd3d6] tabular-nums">
                     {k.totalRequests.toLocaleString()}
                   </td>
                   <td>
@@ -309,7 +309,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({
                       {copiedId === "secret" ? "已复制" : "复制密钥"}
                     </button>
                   </div>
-                  <div className="ds-code-block break-all p-3 text-xs font-semibold text-[#f9fafb]">
+                  <div className="ds-code-block break-all p-3.5 text-[13px] font-medium text-[#f9fafb]">
                     {createdSecret.secretKey}
                   </div>
                 </div>
@@ -347,7 +347,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({
                       {copiedId === "cfg" ? "已复制配置" : "复制 MCP 配置"}
                     </button>
                   </div>
-                  <pre className="ds-code-block overflow-x-auto p-3 text-[11px] text-[#4ed17e]">
+                  <pre className="ds-code-block overflow-x-auto p-3.5 text-[12.5px] leading-relaxed text-[#4ed17e]">
                     {JSON.stringify(
                       {
                         mcpServers: {
