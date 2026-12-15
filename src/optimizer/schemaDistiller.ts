@@ -150,7 +150,7 @@ export class SchemaDistiller {
       const lines: string[] = [
         `// Matched 0 tools from ${totalRegistered} registered (${latencyMs.toFixed(1)}ms, ${backendLabel})`,
         `// No matching tools met the minimum confidence threshold (>= ${minConfidenceThreshold.toFixed(2)}; best score: ${topRawConfidence.toFixed(2)}).`,
-        "// Next: do NOT fabricate a tool call. Answer the user directly or retry search_tools with clearer intent keywords."
+        "// Next: do NOT fabricate a tool call. If a tool may exist under different terminology, retry search_tools with broader/bilingual keywords or query 'list available tools' to inspect connected MCP servers; otherwise answer directly."
       ];
       const text = lines.join("\n");
       return { text, tokens: countTokens(text) };

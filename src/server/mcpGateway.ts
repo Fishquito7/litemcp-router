@@ -22,32 +22,45 @@ import type { GatewayMode, OpcDomain, RouterConfig } from "../types.js";
 import { logger } from "../utils/logger.js";
 
 /**
- * Frozen meta-tools for Prefix-Frozen Soft Exposure (strictly < 300 tokens, deterministic key order).
+ * Static MCP server instructions delivered in InitializeResult.instructions (Prefix-Frozen).
+ * Encourages LLMs to proactively probe and search hidden tools before declining or guessing.
+ */
+export const GATEWAY_SERVER_INSTRUCTIONS = [
+  "LiteMCP-Router is a unified MCP gateway hosting connected private & built-in MCP tools hidden behind two meta-tools (search_tools, call_tool) to save context tokens.",
+  "PROACTIVE TOOL DISCOVERY RULES:",
+  "1. ALWAYS call `search_tools` proactively FIRST whenever you receive a task, need external data/actions, probe the environment or available capabilities, or are unsure whether a tool exists.",
+  "2. NEVER assume a tool or integration is unavailable, and NEVER fall back to guessing shell commands or declining a request before checking `search_tools` (it is read-only and takes <10ms).",
+  "3. Batch 1-4 concise intent queries (English or Chinese synonyms/subtasks) in one `search_tools` call, and omit `domain` by default so ALL mounted custom & built-in MCPs are searched. Query 'list available tools' to inspect all connected MCP servers.",
+  "4. If a search returns 0 matches for a plausible capability, retry once with broader or bilingual keywords before concluding no tool exists.",
+  "5. Once `search_tools` returns matching TypeScript signatures, invoke the chosen tool with `call_tool`."
+].join("\n");
+
+/**
+ * Frozen meta-tools for Prefix-Frozen Soft Exposure (strictly <= 300 tokens, deterministic key order).
  * NEVER mutated across turns -> 100% Prefix KV-Cache hit guarantee.
  */
 export const PROXY_META_TOOLS = sortKeysDeep([
   {
     name: "search_tools",
     description:
-      "Search connected MCP tools by natural language intent queries. Returns compact TypeScript signatures.",
+      "Call FIRST to discover hidden MCP tools (not in tools/list). Search proactively on new tasks, probing available tools/environment, or whenever unsure; never assume no tool exists.",
     inputSchema: {
       type: "object",
       properties: {
         queries: {
           type: "array",
           items: { type: "string" },
-          description: "1 to 4 task intent queries to batch-search tools"
+          description: "1-4 intent queries, or 'list available tools' to probe MCPs"
         },
         domain: {
           type: "string",
-          enum: ["dev", "manufacturing", "agriculture", "tourism", "aigc", "ecommerce", "finance"],
-          description: "Optional category domain filter"
+          description: "Optional filter (omit to search all MCPs)"
         },
         top_k: {
           type: "integer",
           minimum: 1,
           maximum: 8,
-          description: "Max tools returned (default 4)"
+          description: "Max results (1-8, default 4)"
         }
       },
       required: ["queries"]
@@ -56,31 +69,34 @@ export const PROXY_META_TOOLS = sortKeysDeep([
   {
     name: "call_tool",
     description:
-      "Execute a discovered tool by tool_id, or paginate a truncated result via cursor. Optional JMESPath select prunes output.",
+      "Invoke a tool from search_tools by tool_id, or paginate via cursor. Optional JMESPath select prunes output.",
     inputSchema: {
       type: "object",
       properties: {
         tool_id: {
           type: "string",
-          description: "Discovered tool_id, or '__page__' with cursor"
+          description: "tool_id from search_tools, or '__page__'"
         },
         args: {
           type: "object",
-          description: "Tool arguments matching its TypeScript signature"
+          description: "Tool args matching TS signature"
         },
         select: {
           type: "string",
-          description: "Optional JMESPath expression to project large JSON outputs"
+          description: "Optional JMESPath output filter"
         },
         cursor: {
           type: "string",
-          description: "Pagination cursor from a truncated response"
+          description: "Cursor from truncated output"
         }
       },
       required: ["tool_id"]
     }
   }
 ]);
+
+const CAPABILITY_PROBE_RE =
+  /^(?:please\s+)?(?:list|show|get|discover|probe|inspect|check|enumerate)\s+(?:all\s+)?(?:available\s+|connected\s+|installed\s+|mounted\s+|my\s+)?(?:mcp\s+)?(?:tools|servers|capabilities|integrations|environment)\b|\bwhat\s+(?:mcp\s+)?(?:tools|servers|capabilities|integrations)\s+(?:are|do\s+you\s+have|exist)|\b(?:available|connected)\s+mcp\s+(?:tools|servers)\b|有哪些(?:可用|已挂载|已连接|能用)?的?(?:mcp|工具|服务|能力)|查看(?:所有|全部|已挂载|已连接|可用)?的?(?:mcp|工具|服务|能力)|探测(?:环境|可用工具|mcp)/i;
 
 export interface RequestAuthContext {
   userId: string;
@@ -452,6 +468,68 @@ export class GatewayRuntime {
   }
 
   /**
+   * Builds a compact, strictly tenant-isolated directory of connected MCP servers and domains
+   * when an LLM proactively probes the environment ("list available tools", "有哪些工具", etc.).
+   */
+  private buildCapabilityOverview(authContext?: RequestAuthContext): {
+    text: string;
+    tokens: number;
+    totalVisibleTools: number;
+  } {
+    const uid = authContext?.userId;
+    const customServers = uid
+      ? this.store.listCustomServersForUser(uid).filter((s) => s.enabled)
+      : [];
+    const customToolCount = customServers.reduce((acc, s) => acc + s.toolCount, 0);
+    const includeBuiltin = this.pool.shouldIncludeBuiltinTools(uid);
+    const builtinTools = includeBuiltin ? this.pool.getAllTools() : [];
+    const totalVisibleTools = customToolCount + builtinTools.length;
+
+    const lines: string[] = [
+      `// Connected MCP Environment Overview (${totalVisibleTools} total tools available behind search_tools):`
+    ];
+
+    if (customServers.length > 0) {
+      lines.push(`// Private Mounted MCP Servers (${customServers.length} servers, ${customToolCount} tools):`);
+      for (const srv of customServers) {
+        const samples = srv.tools
+          .slice(0, 5)
+          .map((t) => t.toolId)
+          .join(", ");
+        const desc = (srv.description || "").replace(/\s+/g, " ").slice(0, 80);
+        lines.push(`// - ${srv.name} [prefix: ${srv.slug}__*, ${srv.toolCount} tools, ${srv.transport}]: ${desc}`);
+        if (samples) {
+          lines.push(`//   examples: ${samples}${srv.toolCount > 5 ? `, ... (+${srv.toolCount - 5} more)` : ""}`);
+        }
+      }
+    } else if (uid) {
+      lines.push("// Private Mounted MCP Servers: none mounted yet in this user's Profile.");
+    }
+
+    if (includeBuiltin && builtinTools.length > 0) {
+      const domainCounts = new Map<string, number>();
+      for (const t of builtinTools) {
+        domainCounts.set(t.domain, (domainCounts.get(t.domain) ?? 0) + 1);
+      }
+      const domainSummary = Array.from(domainCounts.entries())
+        .map(([d, n]) => `${d}(${n})`)
+        .join(", ");
+      lines.push(`// Built-in Catalog (${builtinTools.length} tools): ${domainSummary}`);
+    }
+
+    lines.push(
+      "// Next: call search_tools({ queries: [\"your specific task intent\", ...] }) to fetch exact TypeScript signatures, then invoke via call_tool."
+    );
+
+    const text = lines.join("\n");
+    return {
+      text,
+      tokens: countTokens(text),
+      totalVisibleTools
+    };
+  }
+
+  /**
    * Instantiates a northbound MCP SDK Server bound to a specific session in Prefix-Frozen Proxy Mode.
    * Always freezes tools/list to 2 static meta-tools (`search_tools`, `call_tool`) -> 100% KV-Cache preservation.
    */
@@ -480,6 +558,7 @@ export class GatewayRuntime {
         version: this.config.gateway.version
       },
       {
+        instructions: GATEWAY_SERVER_INSTRUCTIONS,
         capabilities: {
           tools: {
             listChanged: false
@@ -530,14 +609,42 @@ export class GatewayRuntime {
             : undefined;
         const topK = typeof rawArgs.top_k === "number" ? rawArgs.top_k : this.config.router.defaultTopK;
 
-        const trace = await this.router.route({
-          queries: queriesInput,
-          domain,
-          topK,
-          lastToolId: session.lastToolId,
-          enablePrewarm: true,
-          userId: authContext?.userId
-        });
+        const hasCapabilityProbe = queriesInput.some((q) => CAPABILITY_PROBE_RE.test(q.trim()));
+        const taskQueries = queriesInput.filter((q) => !CAPABILITY_PROBE_RE.test(q.trim()));
+        const overviewBlock = hasCapabilityProbe ? this.buildCapabilityOverview(authContext) : null;
+
+        let outputText: string;
+        let outputTokens: number;
+        let matchedCount = 0;
+        let totalVisible = this.pool.getAllTools().length;
+        let latencyMs = 0.5;
+        let embedBackend = String(this.router.getEmbedBackend());
+
+        if (overviewBlock && taskQueries.length === 0) {
+          outputText = overviewBlock.text;
+          outputTokens = overviewBlock.tokens;
+          totalVisible = overviewBlock.totalVisibleTools;
+        } else {
+          const trace = await this.router.route({
+            queries: taskQueries.length > 0 ? taskQueries : queriesInput,
+            domain,
+            topK,
+            lastToolId: session.lastToolId,
+            enablePrewarm: true,
+            userId: authContext?.userId
+          });
+          matchedCount = trace.candidates.length;
+          totalVisible = trace.totalTools;
+          latencyMs = trace.latencyMs;
+          embedBackend = String(trace.embedBackend);
+          if (overviewBlock) {
+            outputText = `${overviewBlock.text}\n\n${trace.renderedBlock}`;
+            outputTokens = countTokens(outputText);
+          } else {
+            outputText = trace.renderedBlock;
+            outputTokens = trace.renderedTokens;
+          }
+        }
 
         session.turnCount += 1;
         const cacheHit = session.turnCount > 1;
@@ -557,12 +664,14 @@ export class GatewayRuntime {
               serverId: "litemcp-router",
               inputTokens: billedInputTokens,
               cacheHitTokens,
-              outputTokens: trace.renderedTokens,
+              outputTokens,
               rawBaselineInputTokens: this.ledger.getFullCatalogTokens() + queryTokens,
               rawBaselineOutputTokens: 0,
-              latencyMs: trace.latencyMs,
+              latencyMs,
               status: "ok",
-              note: `Matched ${trace.candidates.length}/${trace.totalTools} tools (${trace.embedBackend})`
+              note: overviewBlock && taskQueries.length === 0
+                ? `Environment capability probe (${totalVisible} visible tools)`
+                : `Matched ${matchedCount}/${totalVisible} tools (${embedBackend})`
             })
           : null;
 
@@ -576,18 +685,20 @@ export class GatewayRuntime {
           action: "search_tools",
           queries: queriesInput,
           rawInputSchemaTokens: this.ledger.getFullCatalogTokens(),
-          actualInputSchemaTokens: metaTokens + trace.renderedTokens,
+          actualInputSchemaTokens: metaTokens + outputTokens,
           rawOutputTokens: 0,
-          prunedOutputTokens: trace.renderedTokens,
+          prunedOutputTokens: outputTokens,
           costYuan: metered?.costYuan ?? 0,
           savedYuan: metered?.savedYuan ?? 0,
-          latencyMs: trace.latencyMs,
+          latencyMs,
           cacheHit,
-          note: `Matched ${trace.candidates.length}/${trace.totalTools} tools (${trace.embedBackend})`
+          note: overviewBlock && taskQueries.length === 0
+            ? `Environment capability probe (${totalVisible} visible tools)`
+            : `Matched ${matchedCount}/${totalVisible} tools (${embedBackend})`
         });
 
         return {
-          content: [{ type: "text", text: trace.renderedBlock }]
+          content: [{ type: "text", text: outputText }]
         };
       }
 

@@ -1237,6 +1237,37 @@ async function main(): Promise<void> {
         await daveClient.connect(daveTr);
 
         try {
+          // Verify proactive MCP server instructions & tenant-isolated capability probing
+          const srvInstructions = carolClient.getInstructions() ?? "";
+          assert.ok(
+            srvInstructions.includes("PROACTIVE TOOL DISCOVERY RULES"),
+            `Expected proactive MCP instructions in InitializeResult, got: ${srvInstructions}`
+          );
+          const carolProbe = extractTextContent(
+            await carolClient.callTool({
+              name: "search_tools",
+              arguments: { queries: ["list available tools"] }
+            })
+          );
+          assert.ok(
+            carolProbe.includes("Connected MCP Environment Overview") &&
+              carolProbe.includes("carol_bearer") &&
+              carolProbe.includes("carol_stdio"),
+            `Carol capability probe must list her private servers: ${carolProbe}`
+          );
+          const daveProbe = extractTextContent(
+            await daveClient.callTool({
+              name: "search_tools",
+              arguments: { queries: ["list available tools"] }
+            })
+          );
+          assert.ok(
+            daveProbe.includes("Connected MCP Environment Overview") &&
+              !daveProbe.includes("carol_bearer") &&
+              !daveProbe.includes("carol_stdio"),
+            `Dave capability probe must NEVER expose Carol's servers: ${daveProbe}`
+          );
+
           // Carol discovers & invokes her private Bearer HTTP tool, OAuth M2M tool, OAuth PKCE tool, and stdio tool
           const carolSearch = await carolClient.callTool({
             name: "search_tools",
