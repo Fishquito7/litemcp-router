@@ -6,7 +6,12 @@ const zhSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
 const STOP_WORDS = new Set([
   "的", "了", "把", "给", "我", "你", "他", "她", "它", "帮", "帮忙", "请", "一下", "一个",
   "这个", "那个", "吗", "呢", "啊", "呀", "吧", "和", "与", "并", "在", "是", "有", "去",
-  "the", "a", "an", "to", "for", "of", "in", "on", "with", "and", "or", "is", "are", "by"
+  "the", "a", "an", "to", "for", "of", "in", "on", "with", "and", "or", "is", "are", "by",
+  "i", "me", "my", "you", "your", "we", "our", "they", "their", "them", "it", "its",
+  "this", "that", "these", "those", "am", "was", "were", "be", "been", "being",
+  "do", "does", "did", "have", "has", "had", "will", "would", "could", "should", "can",
+  "please", "help", "want", "need", "just", "very", "also", "from", "into", "at", "as",
+  "about", "how", "what", "which", "who", "where", "when", "why"
 ]);
 
 /**

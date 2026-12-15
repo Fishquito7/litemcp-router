@@ -539,14 +539,53 @@ async function main(): Promise<void> {
       assert.ok(recall3 >= 90, `Expected Recall@3 >= 90%, got ${recall3.toFixed(1)}%`);
       assert.ok(avgLatencyMs < 25, `Expected avg latency < 25ms, got ${avgLatencyMs.toFixed(2)}ms`);
 
-      // 7B. Low-confidence (< 0.35) out-of-domain queries MUST return 0 tools
+      // 7B. English bilingual retrieval (direct translations + zero-overlap colloquial English)
+      const englishBenchmark: Array<{ query: string; expected: string[] }> = [
+        { query: "The buyer bought the wrong item and wants their money back", expected: ["shop__approve_refund", "shop__list_refunds", "shop__detect_abnormal_return_buyers"] },
+        { query: "Print express shipping label and waybill for delivery", expected: ["shop__create_shipping_label"] },
+        { query: "Issue a digital electronic VAT invoice for technical service fees", expected: ["finance__issue_digital_invoice"] },
+        { query: "Production service suddenly started throwing 500 errors, list crash events", expected: ["sentry__list_error_events"] },
+        { query: "Find slow SQL queries taking the most time in PostgreSQL", expected: ["pg__list_slow_queries"] },
+        { query: "Check if our domain HTTPS SSL certificate is expiring soon and renew it", expected: ["cloud__renew_ssl_certificate"] },
+        { query: "Soil in the strawberry greenhouse is too dry, turn on drip irrigation watering", expected: ["farm__trigger_drip_irrigation"] },
+        { query: "Tomato leaves are turning yellow with spots, diagnose what crop disease it is", expected: ["farm__diagnose_crop_pest_disease"] },
+        { query: "Too many tourists lining up at the scenic park gate, check crowd density", expected: ["scenic__get_realtime_crowd_density"] },
+        { query: "Check if my Xiaohongshu social media draft has banned sensitive words", expected: ["xhs__check_compliance_sensitive_words"] },
+        { query: "Calculate today's OEE overall equipment effectiveness for production line 3", expected: ["mes__calculate_line_oee"] },
+        { query: "Ping local subprocess MCP service heartbeat and inspect its PID", expected: ["echo__ping_service"] }
+      ];
+      let enHit3 = 0;
+      const enMisses: string[] = [];
+      for (const item of englishBenchmark) {
+        const res = await httpHandle.runtime.router.route({
+          queries: [item.query],
+          topK: 3,
+          enablePrewarm: false
+        });
+        const topIds = res.candidates.map((c) => c.toolId);
+        if (topIds.some((id) => item.expected.includes(id))) {
+          enHit3 += 1;
+        } else {
+          enMisses.push(`"${item.query}" -> got [${topIds.join(", ")}] expected [${item.expected.join("|")}]`);
+        }
+      }
+      const enRecall3 = (enHit3 / englishBenchmark.length) * 100;
+      if (enMisses.length > 0) {
+        console.warn(`   [Gate 7 EN Misses (${enMisses.length}/${englishBenchmark.length})]:\n   - ${enMisses.join("\n   - ")}`);
+      }
+      assert.ok(enRecall3 >= 90, `Expected English Recall@3 >= 90%, got ${enRecall3.toFixed(1)}%`);
+
+      // 7C. Low-confidence (< 0.35) out-of-domain queries (Zh + En) MUST return 0 tools
       const negativeQueries = [
         "今天晚饭吃红烧肉还是糖醋排骨",
         "给我讲一个冷笑话",
         "1+1等于几",
         "量子力学里的薛定谔的猫是什么意思",
         "hello how are you doing today",
-        "asdfghjkl zxcvbnm 12345"
+        "asdfghjkl zxcvbnm 12345",
+        "what is the weather in Tokyo tomorrow",
+        "how to cook authentic Italian carbonara pasta",
+        "write a romantic poem about autumn rain"
       ];
       let rejectedCount = 0;
       for (const negQ of negativeQueries) {
@@ -571,7 +610,7 @@ async function main(): Promise<void> {
         rejectedCount += 1;
       }
 
-      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} (${httpHandle.runtime.router.getEmbedModelLabel()}) | Queries=${n} | Recall@1=${recall1.toFixed(1)}% | Recall@3=${recall3.toFixed(1)}% (${hitAt3}/${n}) | Avg Latency=${avgLatencyMs.toFixed(2)}ms | Low-Conf(<0.35) Rejected=${rejectedCount}/${negativeQueries.length}`;
+      return `Backend=${httpHandle.runtime.router.getEmbedBackend()} (${httpHandle.runtime.router.getEmbedModelLabel()}) | ZH=${n} (R@1=${recall1.toFixed(1)}%, R@3=${recall3.toFixed(1)}%) | EN=${englishBenchmark.length} (R@3=${enRecall3.toFixed(1)}%) | Avg Latency=${avgLatencyMs.toFixed(2)}ms | Low-Conf(<0.35) Rejected=${rejectedCount}/${negativeQueries.length}`;
     });
 
     // -----------------------------------------------------------------------

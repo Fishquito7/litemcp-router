@@ -32,11 +32,27 @@ export interface RouteOptions {
 interface UserRouterOverlay {
   signature: string;
   tools: ToolDefinition[];
+  docIsZh: boolean[];
   toolById: Map<string, ToolDefinition>;
   rawTokensById: Map<string, number>;
   distilledTokensById: Map<string, number>;
   bm25: Bm25ToolIndex;
   embeddingMatrix: Float32Array;
+}
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+
+function isDocChinese(t: ToolDefinition): boolean {
+  if (!t.isCustom) return true;
+  const text = `${t.summaryZh} ${t.description}`;
+  let cjk = 0;
+  let latin = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+  }
+  return cjk > 0 && cjk * 3 >= latin;
 }
 
 function humanizeIdentifier(raw: string): string {
@@ -69,6 +85,7 @@ export class HybridSemanticRouter {
   private readonly pool: SouthboundProcessPool;
 
   private tools: ToolDefinition[] = [];
+  private toolDocIsZh: boolean[] = [];
   private toolIndexById = new Map<string, number>();
   private embeddingMatrix: Float32Array = new Float32Array(0);
   private readonly userOverlays = new Map<string, UserRouterOverlay>();
@@ -93,6 +110,7 @@ export class HybridSemanticRouter {
   async init(options?: EmbedderInitOptions): Promise<void> {
     const t0 = performance.now();
     this.tools = this.pool.getAllTools();
+    this.toolDocIsZh = this.tools.map(isDocChinese);
     this.toolIndexById.clear();
     this.tools.forEach((t, idx) => this.toolIndexById.set(t.toolId, idx));
 
@@ -185,6 +203,7 @@ export class HybridSemanticRouter {
       const overlay: UserRouterOverlay = {
         signature,
         tools: customTools,
+        docIsZh: customTools.map(isDocChinese),
         toolById,
         rawTokensById,
         distilledTokensById,
@@ -236,16 +255,42 @@ export class HybridSemanticRouter {
     stdCos: number;
     sampleCount: number;
     bm25Score: number;
+    queryHasCjk: boolean;
+    docIsZh: boolean;
   }): number {
-    const { vectorScore, meanCos, stdCos, sampleCount, bm25Score } = params;
+    const { vectorScore, meanCos, stdCos, sampleCount, bm25Score, queryHasCjk, docIsZh } = params;
     const cal = this.embedder.getCalibrationProfile();
     const span = Math.max(0.02, cal.vecCeiling - cal.vecNoiseFloor);
-
-    // 1. Calibrated absolute semantic similarity [0..1]
-    const vecAbs = Math.max(0, Math.min(1, (vectorScore - cal.vecNoiseFloor) / span));
-
-    // 2. Distributional peak salience (z-score above catalog background)
     const hasStats = sampleCount >= 15 && stdCos > 1e-6;
+    const isE5Scale = cal.vecNoiseFloor >= 0.70;
+
+    // 1. Calibrated semantic similarity [0..1]
+    //    In multilingual-e5-small, English queries have a ~0.04–0.05 lower cosine baseline than
+    //    Chinese queries (especially EN->ZH cross-lingual pairs, where neg≈0.756 and pos≈0.830
+    //    while ZH->ZH has neg≈0.814 and pos≈0.897). Adjust the E5 floor & combine with relative
+    //    margin above the query's language-matched background mean to keep both high English recall
+    //    and strict negative rejection.
+    let vecAbs: number;
+    let effectiveFloor = cal.vecNoiseFloor;
+    if (!queryHasCjk && isE5Scale) {
+      const baseEnFloor = docIsZh ? cal.vecNoiseFloor - 0.048 : cal.vecNoiseFloor - 0.038;
+      effectiveFloor = baseEnFloor;
+      const effectiveCeiling = baseEnFloor + span;
+      const absRaw = Math.max(0, Math.min(1, (vectorScore - baseEnFloor) / Math.max(0.02, effectiveCeiling - baseEnFloor)));
+      if (hasStats) {
+        const delta = vectorScore - meanCos;
+        const relRaw = Math.max(0, Math.min(1, (delta - 0.036) / 0.042));
+        vecAbs = vectorScore >= baseEnFloor ? Math.sqrt(Math.max(absRaw, 0.25 * relRaw) * relRaw) : 0;
+      } else {
+        // Small catalog (<15 tools): use slightly stricter absolute floor without background z-stats
+        const smallFloor = baseEnFloor + 0.014;
+        vecAbs = Math.max(0, Math.min(1, (vectorScore - smallFloor) / Math.max(0.02, effectiveCeiling - smallFloor)));
+      }
+    } else {
+      vecAbs = Math.max(0, Math.min(1, (vectorScore - cal.vecNoiseFloor) / span));
+    }
+
+    // 2. Distributional peak salience (z-score above language-matched catalog background)
     const z = hasStats ? (vectorScore - meanCos) / stdCos : vecAbs * 6.0;
     const vecZ = Math.max(0, Math.min(1, (z - 1.8) / 2.6));
 
@@ -259,23 +304,54 @@ export class HybridSemanticRouter {
     // 5. Dual-signal fusion
     let conf = 0.52 * semConf + 0.48 * bmConf;
 
-    // 5a. Pure-semantic cross-lingual rescue (Zh -> En queries with 0 BM25 overlap,
-    //     including large single-domain custom MCP clusters like 285-tool REA where domain elevation
-    //     raises catalog meanCos and compresses z-score while vecAbs stays >= 0.34).
-    if (vecAbs >= 0.34 && (!hasStats || z >= 2.15)) {
-      const crossLingualConf = Math.min(
-        0.95,
-        0.37 + (vecAbs - 0.34) * 0.82 + Math.max(0, Math.min(0.18, (z - 2.15) * 0.045))
-      );
-      conf = Math.max(conf, crossLingualConf, semConf * 0.90);
-    }
-    // 5b. Strong lexical + statistical semantic outlier rescue (En query on Zh-majority catalog)
-    if (bmConf >= 0.50 && (!hasStats || z >= 3.0) && vectorScore >= cal.vecNoiseFloor - 0.03) {
-      conf = Math.max(conf, 0.40 + 0.48 * bmConf);
-    }
-    // 5c. Dual-path consensus boost when BOTH semantic & lexical agree on the same tool
-    if (bmConf >= 0.28 && vecAbs >= 0.25) {
-      conf = Math.min(0.99, conf + 0.16 * Math.sqrt(bmConf * Math.max(semConf, vecAbs)));
+    if (!queryHasCjk && isE5Scale) {
+      const delta = vectorScore - meanCos;
+      // 5a-EN. Pure-semantic English rescue (EN->ZH zero-overlap & EN->EN colloquial queries)
+      if (vecAbs >= 0.30 && (!hasStats || (z >= 2.5 && delta >= 0.042))) {
+        const crossEnConf = Math.min(
+          0.95,
+          0.37 + (vecAbs - 0.30) * 0.82 + Math.max(0, Math.min(0.18, (z - 2.5) * 0.045))
+        );
+        conf = Math.max(conf, crossEnConf, semConf * 0.90);
+      }
+      // 5a2-EN. Dense homogeneous English custom MCP cluster rescue (e.g. 285-tool REA where
+      //         85% same-domain tools pull meanCos up to ~0.815 and compress delta to ~0.035–0.041
+      //         while absolute cosine sits at >= 0.846, well above all English negatives <= 0.836).
+      if (!docIsZh && vectorScore >= effectiveFloor + 0.036 && (!hasStats || (z >= 2.4 && delta >= 0.032))) {
+        const absScore = Math.max(0, Math.min(1, (vectorScore - effectiveFloor) / span));
+        const clusterConf = Math.min(
+          0.92,
+          0.38 + Math.max(0, absScore - 0.5) * 0.78 + Math.max(0, Math.min(0.16, (z - 2.4) * 0.05))
+        );
+        conf = Math.max(conf, clusterConf);
+      }
+      // 5b-EN. Strong lexical + semantic outlier rescue with English-calibrated floor
+      if (bmConf >= 0.48 && (!hasStats || z >= 2.3) && vectorScore >= effectiveFloor - 0.015) {
+        conf = Math.max(conf, 0.39 + 0.48 * bmConf);
+      }
+      // 5c-EN. Dual-path consensus boost when BOTH semantic & lexical agree
+      if (bmConf >= 0.24 && vecAbs >= 0.22) {
+        conf = Math.min(0.99, conf + 0.18 * Math.sqrt(bmConf * Math.max(semConf, vecAbs)));
+      }
+    } else {
+      // 5a-ZH. Pure-semantic cross-lingual rescue (Zh -> En queries with 0 BM25 overlap,
+      //     including large single-domain custom MCP clusters like 285-tool REA where domain elevation
+      //     raises catalog meanCos and compresses z-score while vecAbs stays >= 0.34).
+      if (vecAbs >= 0.34 && (!hasStats || z >= 2.15)) {
+        const crossLingualConf = Math.min(
+          0.95,
+          0.37 + (vecAbs - 0.34) * 0.82 + Math.max(0, Math.min(0.18, (z - 2.15) * 0.045))
+        );
+        conf = Math.max(conf, crossLingualConf, semConf * 0.90);
+      }
+      // 5b-ZH. Strong lexical + statistical semantic outlier rescue
+      if (bmConf >= 0.50 && (!hasStats || z >= 3.0) && vectorScore >= cal.vecNoiseFloor - 0.03) {
+        conf = Math.max(conf, 0.40 + 0.48 * bmConf);
+      }
+      // 5c-ZH. Dual-path consensus boost when BOTH semantic & lexical agree on the same tool
+      if (bmConf >= 0.28 && vecAbs >= 0.25) {
+        conf = Math.min(0.99, conf + 0.16 * Math.sqrt(bmConf * Math.max(semConf, vecAbs)));
+      }
     }
 
     return Number(Math.max(0, Math.min(0.99, conf)).toFixed(4));
@@ -327,19 +403,28 @@ export class HybridSemanticRouter {
 
     // 2. Dense vector dot product on global matrix + user custom matrix
     const tVec0 = performance.now();
+    const queryHasCjk = CJK_CHAR_RE.test(query);
     const qVec = await this.embedder.embedQuery(query);
     const dim = this.embedder.getDimension();
     const mat = this.embeddingMatrix;
 
-    const vecScored: Array<{ tool: ToolDefinition; score: number }> = [];
+    const vecScored: Array<{ tool: ToolDefinition; score: number; docIsZh: boolean }> = [];
     const cosAllMap = new Map<string, number>();
+    const docIsZhMap = new Map<string, boolean>();
     let cosSum = 0;
     let cosSqSum = 0;
     let cosCount = 0;
+    let zhSum = 0;
+    let zhSqSum = 0;
+    let zhCount = 0;
+    let enSum = 0;
+    let enSqSum = 0;
+    let enCount = 0;
 
     if (includeBuiltin) {
       for (let i = 0; i < this.tools.length; i++) {
         const tool = this.tools[i];
+        const docZh = this.toolDocIsZh[i] ?? true;
         let dot = 0;
         const offset = i * dim;
         for (let d = 0; d < dim; d++) {
@@ -348,9 +433,19 @@ export class HybridSemanticRouter {
         cosSum += dot;
         cosSqSum += dot * dot;
         cosCount += 1;
+        if (docZh) {
+          zhSum += dot;
+          zhSqSum += dot * dot;
+          zhCount += 1;
+        } else {
+          enSum += dot;
+          enSqSum += dot * dot;
+          enCount += 1;
+        }
         if (domain && tool.domain !== domain) continue;
         cosAllMap.set(tool.toolId, dot);
-        vecScored.push({ tool, score: dot });
+        docIsZhMap.set(tool.toolId, docZh);
+        vecScored.push({ tool, score: dot, docIsZh: docZh });
       }
     }
 
@@ -358,6 +453,7 @@ export class HybridSemanticRouter {
       const uMat = overlay.embeddingMatrix;
       for (let i = 0; i < overlay.tools.length; i++) {
         const tool = overlay.tools[i];
+        const docZh = overlay.docIsZh[i] ?? false;
         let dot = 0;
         const offset = i * dim;
         for (let d = 0; d < dim; d++) {
@@ -366,25 +462,75 @@ export class HybridSemanticRouter {
         cosSum += dot;
         cosSqSum += dot * dot;
         cosCount += 1;
+        if (docZh) {
+          zhSum += dot;
+          zhSqSum += dot * dot;
+          zhCount += 1;
+        } else {
+          enSum += dot;
+          enSqSum += dot * dot;
+          enCount += 1;
+        }
         if (domain && tool.domain !== domain) continue;
         cosAllMap.set(tool.toolId, dot);
-        vecScored.push({ tool, score: dot });
+        docIsZhMap.set(tool.toolId, docZh);
+        vecScored.push({ tool, score: dot, docIsZh: docZh });
       }
     }
 
-    const meanCos = cosCount > 0 ? cosSum / cosCount : 0;
-    const variance = cosCount > 0 ? Math.max(0, cosSqSum / cosCount - meanCos * meanCos) : 0;
-    const stdCos = Math.sqrt(variance);
+    const buildStats = (sum: number, sqSum: number, count: number) => {
+      const mean = count > 0 ? sum / count : 0;
+      const variance = count > 0 ? Math.max(0, sqSum / count - mean * mean) : 0;
+      return { mean, std: Math.sqrt(variance), count };
+    };
+    const allStats = buildStats(cosSum, cosSqSum, cosCount);
+    const zhStats = buildStats(zhSum, zhSqSum, zhCount);
+    const enStats = buildStats(enSum, enSqSum, enCount);
+    const getGroupStats = (docZh: boolean) =>
+      docZh
+        ? zhStats.count >= 15
+          ? zhStats
+          : allStats
+        : enStats.count >= 15
+          ? enStats
+          : allStats;
 
     vecScored.sort((a, b) => b.score - a.score);
     const vectorMs = performance.now() - tVec0;
 
+    // When an English query searches a mixed ZH+EN catalog, raw cosines on English custom tools
+    // sit ~0.04 higher than on Chinese built-in tools; rank dense recall by group-normalized z-score
+    // (while still retaining top raw cosine hits) so neither pool drowns out the other.
+    const mixedBilingualEnQuery = !queryHasCjk && zhStats.count >= 15 && enStats.count >= 15;
     const vecRankMap = new Map<string, { score: number; rank: number }>();
     const vecLimit = Math.min(vecScored.length, 40);
-    for (let r = 0; r < vecLimit; r++) {
-      const toolId = vecScored[r].tool.toolId;
-      if (!vecRankMap.has(toolId)) {
-        vecRankMap.set(toolId, { score: vecScored[r].score, rank: r + 1 });
+    if (mixedBilingualEnQuery) {
+      const byGroupZ = vecScored
+        .map((item) => {
+          const st = getGroupStats(item.docIsZh);
+          const z = st.std > 1e-6 ? (item.score - st.mean) / st.std : item.score;
+          return { item, z };
+        })
+        .sort((a, b) => b.z - a.z);
+      for (let r = 0; r < Math.min(byGroupZ.length, 40); r++) {
+        const entry = byGroupZ[r].item;
+        if (!vecRankMap.has(entry.tool.toolId)) {
+          vecRankMap.set(entry.tool.toolId, { score: entry.score, rank: r + 1 });
+        }
+      }
+      // Also ensure top raw-cosine candidates enter the candidate set
+      for (let r = 0; r < Math.min(vecScored.length, 25); r++) {
+        const entry = vecScored[r];
+        if (!vecRankMap.has(entry.tool.toolId)) {
+          vecRankMap.set(entry.tool.toolId, { score: entry.score, rank: vecRankMap.size + 1 });
+        }
+      }
+    } else {
+      for (let r = 0; r < vecLimit; r++) {
+        const toolId = vecScored[r].tool.toolId;
+        if (!vecRankMap.has(toolId)) {
+          vecRankMap.set(toolId, { score: vecScored[r].score, rank: r + 1 });
+        }
       }
     }
 
@@ -413,6 +559,8 @@ export class HybridSemanticRouter {
       const bm = bm25Map.get(toolId);
       const vc = vecRankMap.get(toolId);
       const rawCos = vc ? vc.score : (cosAllMap.get(toolId) ?? 0);
+      const docZh = docIsZhMap.get(toolId) ?? isDocChinese(tool);
+      const groupSt = getGroupStats(docZh);
       const bmTerm = bm ? wBm25 / (k + bm.rank) : 0;
       const vecTerm = vc ? wVec / (k + vc.rank) : 0;
       const markovProb = this.markov.getProbability(lastToolId, toolId);
@@ -421,10 +569,12 @@ export class HybridSemanticRouter {
 
       const confidence = this.computeCalibratedConfidence({
         vectorScore: rawCos,
-        meanCos,
-        stdCos,
-        sampleCount: cosCount,
-        bm25Score: bm ? bm.score : 0
+        meanCos: groupSt.mean,
+        stdCos: groupSt.std,
+        sampleCount: groupSt.count,
+        bm25Score: bm ? bm.score : 0,
+        queryHasCjk,
+        docIsZh: docZh
       });
 
       const normRrf = Math.min(1, (bmTerm + vecTerm) / maxPossibleRrf);
