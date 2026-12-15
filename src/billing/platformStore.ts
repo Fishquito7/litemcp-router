@@ -358,6 +358,7 @@ function stripKeyHash(key: ApiKeyRecord): PublicApiKey {
 
 export class PlatformStore {
   private readonly storePath: string;
+  private readonly enableAdminStatsSeed: boolean;
   private readonly pricing: GatewayPricingSchedule;
   private db: PersistedDatabase;
   private readonly usersById = new Map<string, UserRecord>();
@@ -367,11 +368,16 @@ export class PlatformStore {
   private readonly listeners = new Set<UsageListener>();
   private readonly maxUsageLogs = 10000;
 
-  constructor(options?: { storePath?: string; pricing?: GatewayPricingSchedule }) {
+  constructor(options?: {
+    storePath?: string;
+    pricing?: GatewayPricingSchedule;
+    seedAdminStats?: boolean;
+  }) {
     const root = getProjectRoot();
     this.storePath = options?.storePath
       ? path.resolve(options.storePath)
       : path.join(root, "data", "platform-store.json");
+    this.enableAdminStatsSeed = options?.seedAdminStats ?? !options?.storePath;
     this.pricing = options?.pricing ?? DEFAULT_PRICING_SCHEDULE;
     this.db = this.loadOrInitDb();
     this.migrateExistingUsers();
@@ -472,9 +478,16 @@ export class PlatformStore {
 
     const existingAdmin = this.db.users.find((u) => u.role === "admin");
     if (existingAdmin) {
+      let dirty = false;
       // If ADMIN_PASSWORD is explicitly provided in env and differs, keep env as source of truth
       if (process.env.ADMIN_PASSWORD?.trim() && !verifyPassword(adminPassword, existingAdmin.passwordHash)) {
         existingAdmin.passwordHash = hashPassword(adminPassword);
+        dirty = true;
+      }
+      if (this.hydrateAdminStatsSeedIfEmpty(existingAdmin)) {
+        dirty = true;
+      }
+      if (dirty) {
         this.persistDb();
       }
       return;
@@ -515,6 +528,7 @@ export class PlatformStore {
       memo: "管理员初始系统额度",
       createdAt: now
     });
+    this.hydrateAdminStatsSeedIfEmpty(adminUser);
     this.rebuildIndexes();
     this.persistDb();
 
@@ -522,6 +536,84 @@ export class PlatformStore {
       username: adminUsername,
       customPasswordConfigured: Boolean(process.env.ADMIN_PASSWORD?.trim())
     });
+  }
+
+  /**
+   * Hydrates initial admin usage statistics from config/admin-stats.seed.json
+   * once on a fresh default store (never overwrites existing data and contains no secrets).
+   */
+  private hydrateAdminStatsSeedIfEmpty(adminUser: UserRecord): boolean {
+    if (!this.enableAdminStatsSeed) return false;
+    if (
+      process.env.DISABLE_ADMIN_STATS_SEED === "1" ||
+      process.env.DISABLE_ADMIN_STATS_SEED === "true"
+    ) {
+      return false;
+    }
+    if (adminUser.totalRequests > 0 || this.db.usageLogs.length > 0) {
+      return false;
+    }
+
+    const seedPath = path.join(getProjectRoot(), "config", "admin-stats.seed.json");
+    if (!fs.existsSync(seedPath)) {
+      return false;
+    }
+
+    try {
+      const raw = fs.readFileSync(seedPath, "utf-8");
+      const parsed = JSON.parse(raw) as {
+        adminStats?: {
+          totalRequests?: number;
+          totalBilledTokens?: number;
+          totalSavedTokens?: number;
+          totalSavedYuan?: number;
+          lastActiveAt?: string | null;
+        };
+        usageLogs?: UsageRecord[];
+      };
+      const logs = Array.isArray(parsed.usageLogs) ? parsed.usageLogs : [];
+      if (logs.length === 0) return false;
+
+      const reboundLogs: UsageRecord[] = logs.slice(0, this.maxUsageLogs).map((log) => ({
+        ...log,
+        userId: adminUser.id,
+        username: adminUser.username
+      }));
+
+      this.db.usageLogs = reboundLogs;
+      adminUser.totalRequests =
+        typeof parsed.adminStats?.totalRequests === "number"
+          ? parsed.adminStats.totalRequests
+          : reboundLogs.length;
+      adminUser.totalBilledTokens =
+        typeof parsed.adminStats?.totalBilledTokens === "number"
+          ? parsed.adminStats.totalBilledTokens
+          : reboundLogs.reduce((acc, r) => acc + r.inputTokens + r.outputTokens, 0);
+      adminUser.totalSavedTokens =
+        typeof parsed.adminStats?.totalSavedTokens === "number"
+          ? parsed.adminStats.totalSavedTokens
+          : reboundLogs.reduce((acc, r) => acc + r.savedTokens, 0);
+      adminUser.totalSavedYuan =
+        typeof parsed.adminStats?.totalSavedYuan === "number"
+          ? round6(parsed.adminStats.totalSavedYuan)
+          : round6(reboundLogs.reduce((acc, r) => acc + r.savedYuan, 0));
+      adminUser.lastActiveAt =
+        parsed.adminStats?.lastActiveAt ?? reboundLogs[0]?.timestamp ?? adminUser.lastActiveAt;
+
+      logger.info("PlatformStore", "Hydrated initial admin statistics from seed", {
+        seedPath,
+        logs: reboundLogs.length,
+        totalRequests: adminUser.totalRequests,
+        totalSavedTokens: adminUser.totalSavedTokens
+      });
+      return true;
+    } catch (err) {
+      logger.warn("PlatformStore", "Failed to load admin stats seed file", {
+        seedPath,
+        error: err instanceof Error ? err.message : String(err)
+      });
+      return false;
+    }
   }
 
   getJwtSecret(): string {
