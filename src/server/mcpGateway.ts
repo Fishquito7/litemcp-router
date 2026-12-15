@@ -28,7 +28,7 @@ import { logger } from "../utils/logger.js";
 export const GATEWAY_SERVER_INSTRUCTIONS = [
   "LiteMCP-Router is a unified MCP gateway hosting connected private & built-in MCP tools hidden behind two meta-tools (search_tools, call_tool) to save context tokens.",
   "PROACTIVE TOOL DISCOVERY RULES:",
-  "1. ALWAYS call `search_tools` proactively FIRST whenever you receive a task, need external data/actions, probe the environment or available capabilities, or are unsure whether a tool exists.",
+  "1. 执行任何任务前或执行任务过程中，先调用 `search_tools` 检索一遍潜在可用的 tool。ALWAYS call `search_tools` proactively FIRST whenever you start a task, enter a new subtask, need external data/actions, probe the environment or capabilities, or are unsure whether a tool exists.",
   "2. NEVER assume a tool or integration is unavailable, and NEVER fall back to guessing shell commands or declining a request before checking `search_tools` (it is read-only and takes <10ms).",
   "3. Batch 1-4 concise intent queries (English or Chinese synonyms/subtasks) in one `search_tools` call, and omit `domain` by default so ALL mounted custom & built-in MCPs are searched. Query 'list available tools' to inspect all connected MCP servers.",
   "4. If a search returns 0 matches for a plausible capability, retry once with broader or bilingual keywords before concluding no tool exists.",
@@ -43,18 +43,18 @@ export const PROXY_META_TOOLS = sortKeysDeep([
   {
     name: "search_tools",
     description:
-      "Call FIRST to discover hidden MCP tools (not in tools/list). Search proactively on new tasks, probing available tools/environment, or whenever unsure; never assume no tool exists.",
+      "执行任何任务时，先检索一遍tool，探测潜在可用的隐藏MCP工具。ALWAYS call FIRST before/during any task to discover hidden tools (not in tools/list); never assume no tool exists.",
     inputSchema: {
       type: "object",
       properties: {
         queries: {
           type: "array",
           items: { type: "string" },
-          description: "1-4 intent queries, or 'list available tools' to probe MCPs"
+          description: "1-4 intent queries, or 'list available tools'"
         },
         domain: {
           type: "string",
-          description: "Optional filter (omit to search all MCPs)"
+          description: "Optional filter (omit for all MCPs)"
         },
         top_k: {
           type: "integer",
@@ -69,25 +69,25 @@ export const PROXY_META_TOOLS = sortKeysDeep([
   {
     name: "call_tool",
     description:
-      "Invoke a tool from search_tools by tool_id, or paginate via cursor. Optional JMESPath select prunes output.",
+      "Invoke a tool from search_tools by tool_id, or paginate via cursor. Optional select (JMESPath) prunes output.",
     inputSchema: {
       type: "object",
       properties: {
         tool_id: {
           type: "string",
-          description: "tool_id from search_tools, or '__page__'"
+          description: "tool_id from search_tools or '__page__'"
         },
         args: {
           type: "object",
-          description: "Tool args matching TS signature"
+          description: "Args matching TS signature"
         },
         select: {
           type: "string",
-          description: "Optional JMESPath output filter"
+          description: "Optional JMESPath filter"
         },
         cursor: {
           type: "string",
-          description: "Cursor from truncated output"
+          description: "Pagination cursor"
         }
       },
       required: ["tool_id"]
