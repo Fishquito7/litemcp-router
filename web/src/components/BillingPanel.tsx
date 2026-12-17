@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Check, Crown, HardDrive, Info, Layers, Sparkles, Wallet } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Crown, HardDrive, Info, Layers, Mail, Sparkles, Wallet } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import type {
   BillingTransactionsResponse,
@@ -9,6 +9,80 @@ import type {
   TokenSummary
 } from "../types";
 import { TokenLedgerPanel } from "./TokenLedgerPanel";
+
+const contactEmail = "fishquito7@163.com";
+const customPlans = [
+  {
+    name: "定制版",
+    badge: "超过 750 个挂载工具",
+    price: "75",
+    period: "月",
+    description: "挂载超过 750 个 MCP 工具时，请联系定制。我们会根据工具数量和预计调用量确定配置与报价。"
+  },
+  {
+    name: "企业定制版",
+    badge: "内网私有化部署",
+    price: "2,199",
+    period: "年",
+    description: "在企业内网部署 LiteMCP，统一接入内部 MCP 服务。请联系确认部署环境、接入范围和年度报价。"
+  }
+];
+
+function CustomPlanCards() {
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  return (
+    <>
+      {customPlans.map((plan) => (
+        <div key={plan.name} className="ds-card flex flex-col justify-between p-6 ring-1 ring-white/[0.08]">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[17px] font-semibold text-[#f9fafb]">{plan.name}</h3>
+              <span className="ds-tag-neutral rounded-[6px] px-2 py-0.5 text-[11px] font-medium">
+                {plan.badge}
+              </span>
+            </div>
+            <div className="mt-4 flex items-baseline gap-1 tabular-nums">
+              <span className="text-sm text-[#adb2b8]">¥</span>
+              <span className="text-[34px] font-semibold tracking-tight text-[#f9fafb]">{plan.price}</span>
+              <span className="text-xs text-[#adb2b8]">/ {plan.period} 起</span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-[#adb2b8]">{plan.description}</p>
+          </div>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={`${plan.name}联系方式`}
+            onClick={() => dialog.current?.showModal()}
+            className="ds-btn-outlined mt-6 !h-[40px] w-full"
+          >
+            <Mail className="h-4 w-4" aria-hidden="true" />
+            联系方式
+          </button>
+        </div>
+      ))}
+      <dialog
+        ref={dialog}
+        aria-labelledby="billing-contact-title"
+        className="m-auto w-[min(360px,90vw)] rounded-2xl bg-[#232324] p-0 text-[#f9fafb] shadow-xl backdrop:bg-black/60"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+      >
+        <div className="p-6 text-center">
+          <h3 id="billing-contact-title" className="text-[17px] font-semibold">联系方式</h3>
+          <p className="mt-3 text-sm text-[#adb2b8]">请在邮件中注明所需方案和使用场景。</p>
+          <a className="mt-3 inline-block select-all font-medium text-[#91b4ff] hover:underline" href={`mailto:${contactEmail}`}>
+            {contactEmail}
+          </a>
+          <button type="button" className="ds-btn-outlined mt-6 w-full" onClick={() => dialog.current?.close()}>
+            关闭
+          </button>
+        </div>
+      </dialog>
+    </>
+  );
+}
 
 interface BillingPanelProps {
   user: PublicUser;
@@ -260,7 +334,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
         </div>
       </div>
 
-      {/* Two Subscription Plan Cards — DeepSeek crisp selected ring style from /top_up */}
+      {/* Self-service and custom subscription plans */}
       <div>
         <h2 className="mb-3 text-[16px] font-semibold text-[#f9fafb]">选择订阅方案</h2>
         <div className="grid gap-4 md:grid-cols-2">
@@ -293,7 +367,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                           isPro ? "ds-tag-info" : "ds-tag-neutral"
                         }`}
                       >
-                        {plan.badge}
+                        {isPro ? "51–750 个挂载工具" : plan.badge}
                       </span>
                     </div>
                     {isCurrent && (
@@ -317,7 +391,9 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
                     {plan.features.map((feat) => (
                       <li key={feat} className="flex items-start gap-2">
                         <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#4ed17e]" />
-                        <span>{feat}</span>
+                        <span>
+                          {isPro && feat.includes("不限数量") ? "支持挂载 51–750 个个人 MCP 工具" : feat}
+                        </span>
                       </li>
                     ))}
                   </ul>
@@ -335,6 +411,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({
               </div>
             );
           })}
+          <CustomPlanCards />
         </div>
       </div>
 
