@@ -1,6 +1,7 @@
 {
   "name": "litemcp-router",
   "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "LiteMCP-Router: Dual-Stack Semantic MCP Routing Gateway for OPC (One-Person Company)",
   "type": "module",
   "main": "dist/cli.js",
